@@ -1,0 +1,521 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives & RBAC Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isPlayerToken(id) {
+      return id is string && id.size() >= 24 && id.size() <= 64 && id.matches('^milon_[a-zA-Z0-9]{18,48}$');
+    }
+
+    function isAttachmentToken(id) {
+      return id is string && id.size() >= 22 && id.size() <= 64 && id.matches('^att_[a-zA-Z0-9]{18,48}$');
+    }
+
+    function isVerifiedAccount() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 200;
+    }
+
+    function isOwner() {
+      return isVerifiedAccount()
+        && request.auth.token.email.lower() == 'jafrietsy@gmail.com';
+    }
+
+    function adminKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9_-]', '_');
+    }
+
+    function hasAdminPermission(perm) {
+      return isOwner()
+        || (
+          isVerifiedAccount()
+          && exists(/databases/$(database)/documents/admins/$(adminKey()))
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.role == 'admin'
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.status == 'active'
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.email.lower() == request.auth.token.email.lower()
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.permissions[perm] == true
+        );
+    }
+
+    function isSafeUrlOrEmpty(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (val == '' || val.matches('^https?://.*'));
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidPlatform(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'logoKey', 'logoUrl',
+          'webUrl', 'downloadUrl', 'availability', 'accentColor', 'sortOrder', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'logoKey', 'logoUrl',
+          'webUrl', 'downloadUrl', 'availability', 'accentColor', 'sortOrder', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
+        && data.logoKey is string && data.logoKey.size() >= 1 && data.logoKey.size() <= 64 && data.logoKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.logoUrl is string && data.logoUrl.size() <= 2000 && (data.logoUrl == '' || data.logoUrl.matches('^https?://.*') || data.logoUrl.matches('^att_[a-zA-Z0-9]{18,48}$') || data.logoUrl.matches('^/assets/aistudio/[a-zA-Z0-9_\\-\\.]+$'))
+        && isSafeUrlOrEmpty(data.webUrl, 1000)
+        && isSafeUrlOrEmpty(data.downloadUrl, 1000)
+        && data.availability in ['online', 'maintenance', 'coming_soon', 'vip_only']
+        && data.accentColor in ['gold', 'purple', 'blue', 'pink', 'crimson', 'emerald']
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWelcomeMessage(data) {
+      return data.keys().hasAll(['id', 'text', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'text', 'sortOrder', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 400
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+          'playerId', 'displayName', 'deviceLabel', 'isOnline', 'lastSeen',
+          'lastMessagePreview', 'lastMessageAt', 'lastMessageSender',
+          'unreadByAdmin', 'unreadByPlayer', 'adminLastReadAt', 'playerLastReadAt',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'playerId', 'displayName', 'deviceLabel', 'isOnline', 'lastSeen',
+          'lastMessagePreview', 'lastMessageAt', 'lastMessageSender',
+          'unreadByAdmin', 'unreadByPlayer', 'adminLastReadAt', 'playerLastReadAt',
+          'status', 'createdAt', 'updatedAt',
+          'isPinned', 'pinnedAt', 'isDeleted', 'deletedAt'
+        ])
+        && isPlayerToken(data.playerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.deviceLabel is string && data.deviceLabel.size() <= 80
+        && data.isOnline is bool
+        && data.lastSeen is timestamp
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 200
+        && data.lastMessageAt is timestamp
+        && data.lastMessageSender in ['player', 'admin', 'system']
+        && data.unreadByAdmin is int && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000
+        && data.unreadByPlayer is int && data.unreadByPlayer >= 0 && data.unreadByPlayer <= 10000
+        && data.adminLastReadAt is timestamp
+        && data.playerLastReadAt is timestamp
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && (!('pinnedAt' in data) || data.pinnedAt == null || data.pinnedAt is timestamp)
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'id', 'playerId', 'sender', 'text', 'messageType',
+          'attachmentId', 'attachmentUrl', 'attachmentName',
+          'attachmentMime', 'attachmentSize', 'platformContext', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playerId', 'sender', 'text', 'messageType',
+          'attachmentId', 'attachmentUrl', 'attachmentName',
+          'attachmentMime', 'attachmentSize', 'platformContext', 'createdAt',
+          'isPinned', 'pinnedAt', 'pinnedBy',
+          'isEdited', 'editedAt'
+        ])
+        && isValidId(data.id) && data.id.size() <= 64
+        && isPlayerToken(data.playerId)
+        && data.sender in ['player', 'admin']
+        && data.text is string && data.text.size() <= 4000
+        && data.messageType in ['text', 'image', 'file', 'link']
+        && data.attachmentId is string && data.attachmentId.size() <= 128
+        && data.attachmentUrl is string && data.attachmentUrl.size() <= 2000 && (data.attachmentUrl == '' || data.attachmentUrl.matches('^https?://.*'))
+        && data.attachmentName is string && data.attachmentName.size() <= 255
+        && data.attachmentMime is string && data.attachmentMime.size() <= 120
+        && data.attachmentSize is int && data.attachmentSize >= 0 && data.attachmentSize <= 5242880
+        && data.platformContext is string && data.platformContext.size() <= 80
+        && data.createdAt is timestamp
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && (!('pinnedAt' in data) || data.pinnedAt == null || data.pinnedAt is timestamp)
+        && (!('pinnedBy' in data) || data.pinnedBy == null || data.pinnedBy in ['player', 'admin'])
+        && (!('isEdited' in data) || data.isEdited is bool)
+        && (!('editedAt' in data) || data.editedAt == null || data.editedAt is timestamp);
+    }
+
+    function isValidAttachment(data) {
+      return data.keys().hasAll([
+          'id', 'playerId', 'fileName', 'mimeType',
+          'sizeBytes', 'chunkCount', 'uploaderRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playerId', 'fileName', 'mimeType',
+          'sizeBytes', 'chunkCount', 'uploaderRole', 'createdAt'
+        ])
+        && isAttachmentToken(data.id)
+        && data.playerId is string && data.playerId.size() >= 6 && data.playerId.size() <= 64 && data.playerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255
+        && data.mimeType in [
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+          'image/gif',
+          'application/pdf',
+          'text/plain',
+          'application/zip',
+          'application/x-zip-compressed'
+        ]
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 4194304
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 12
+        && data.uploaderRole in ['player', 'admin']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttachmentChunk(data) {
+      return data.keys().hasAll(['index', 'data'])
+        && data.keys().hasOnly(['index', 'data'])
+        && data.index is int && data.index >= 0 && data.index < 12
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 665600;
+    }
+
+    function isValidAdminPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['manageChat', 'managePlatforms'])
+        && perms.keys().hasOnly(['manageChat', 'managePlatforms'])
+        && perms.manageChat is bool
+        && perms.managePlatforms is bool
+        && (perms.manageChat == true || perms.managePlatforms == true);
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'displayName', 'role', 'status',
+          'permissions', 'createdByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'displayName', 'role', 'status',
+          'permissions', 'createdByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() >= 3
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.role == 'admin'
+        && data.status in ['active', 'disabled']
+        && isValidAdminPermissions(data.permissions)
+        && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Startup Connection Probe & Admin Server Clock Calibration
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /clock_sync/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && uid == request.auth.uid;
+      allow create, update: if isSignedIn()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && incoming().keys().hasAll(['ts'])
+        && incoming().keys().hasOnly(['ts'])
+        && incoming().ts == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Platforms Directory (Owner or managePlatforms Admin only for writes)
+    // -------------------------------------------------------------------------
+    match /platforms/{platformId} {
+      allow get: if isValidId(platformId);
+      allow list: if true;
+      allow create: if hasAdminPermission('managePlatforms')
+        && isValidId(platformId)
+        && isValidPlatform(incoming())
+        && incoming().id == platformId
+        && incoming().updatedAt == request.time;
+      allow update: if hasAdminPermission('managePlatforms')
+        && isValidId(platformId)
+        && isValidPlatform(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if hasAdminPermission('managePlatforms') && isValidId(platformId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Configurable New Player Welcome Messages (manageChat Admin only for writes)
+    // -------------------------------------------------------------------------
+    match /welcome_messages/{welcomeId} {
+      allow get: if isValidId(welcomeId);
+      allow list: if true;
+      allow create: if hasAdminPermission('manageChat')
+        && isValidId(welcomeId)
+        && isValidWelcomeMessage(incoming())
+        && incoming().id == welcomeId
+        && incoming().updatedAt == request.time;
+      allow update: if hasAdminPermission('manageChat')
+        && isValidId(welcomeId)
+        && isValidWelcomeMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if hasAdminPermission('manageChat') && isValidId(welcomeId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Player Conversations & Presence (Owner or manageChat Admin only)
+    // -------------------------------------------------------------------------
+    match /conversations/{playerId} {
+      allow get: if hasAdminPermission('manageChat') || isPlayerToken(playerId);
+      allow list: if hasAdminPermission('manageChat');
+
+      allow create: if isPlayerToken(playerId)
+        && isValidConversation(incoming())
+        && incoming().playerId == playerId
+        && incoming().unreadByAdmin >= 0 && incoming().unreadByAdmin <= 1
+        && incoming().unreadByPlayer == 0
+        && incoming().status == 'active'
+        && (!('isPinned' in incoming()) || incoming().isPinned == false)
+        && (!('pinnedAt' in incoming()) || incoming().pinnedAt == null)
+        && (!('isDeleted' in incoming()) || incoming().isDeleted == false)
+        && (!('deletedAt' in incoming()) || incoming().deletedAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastSeen == request.time
+        && incoming().lastMessageAt == request.time
+        && incoming().adminLastReadAt == request.time
+        && incoming().playerLastReadAt == request.time;
+
+      allow update: if isPlayerToken(playerId)
+        && isValidConversation(incoming())
+        && incoming().playerId == existing().playerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Authorized chat admin updates conversation metadata, unread counters, status, pin, or trash state
+          (hasAdminPermission('manageChat')
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessagePreview', 'lastMessageAt', 'lastMessageSender',
+              'unreadByAdmin', 'unreadByPlayer', 'adminLastReadAt', 'status', 'updatedAt',
+              'isPinned', 'pinnedAt', 'isDeleted', 'deletedAt'
+            ])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['isPinned', 'pinnedAt'])
+              || (incoming().isPinned == true && incoming().pinnedAt == request.time)
+              || (incoming().isPinned == false && incoming().pinnedAt == null))
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['isDeleted', 'deletedAt'])
+              || (incoming().isDeleted == true && incoming().deletedAt == request.time)
+              || (incoming().isDeleted == false && incoming().deletedAt == null)))
+          // Tier 2a: Player presence heartbeat
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeen', 'updatedAt', 'deviceLabel'])
+            && incoming().lastSeen == request.time
+            && incoming().updatedAt == request.time)
+          // Tier 2b: Player marks thread read
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['unreadByPlayer', 'playerLastReadAt', 'updatedAt'])
+            && incoming().unreadByPlayer == 0
+            && incoming().playerLastReadAt == request.time
+            && incoming().updatedAt == request.time)
+          // Tier 2c: Player sends a new message & optionally sets displayName
+          || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessagePreview', 'lastMessageAt', 'lastMessageSender',
+              'unreadByAdmin', 'isOnline', 'lastSeen', 'updatedAt', 'displayName'
+            ])
+            && incoming().lastMessageSender == 'player'
+            && incoming().unreadByAdmin >= existing().unreadByAdmin
+            && incoming().unreadByAdmin <= existing().unreadByAdmin + 1
+            && incoming().lastMessageAt == request.time
+            && incoming().lastSeen == request.time
+            && incoming().updatedAt == request.time)
+          // Tier 2d: Player updates their own displayName
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            && incoming().updatedAt == request.time)
+          // Tier 2e: Player updates preview after editing/deleting their own latest message
+          || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessagePreview', 'lastMessageAt', 'lastMessageSender', 'updatedAt'
+            ])
+            && incoming().updatedAt == request.time)
+        );
+
+      allow delete: if hasAdminPermission('manageChat') && isPlayerToken(playerId);
+
+      // Messages subcollection (Master Gate checks parent conversation exists or is created in same batch)
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId) && (hasAdminPermission('manageChat') || isPlayerToken(playerId));
+        allow list: if hasAdminPermission('manageChat') || (isPlayerToken(playerId) && resource.data.playerId == playerId);
+
+        allow create: if isValidId(messageId)
+          && isPlayerToken(playerId)
+          && isValidMessage(incoming())
+          && incoming().id == messageId
+          && incoming().playerId == playerId
+          && (!('isPinned' in incoming()) || incoming().isPinned == false)
+          && (!('pinnedAt' in incoming()) || incoming().pinnedAt == null)
+          && (!('pinnedBy' in incoming()) || incoming().pinnedBy == null)
+          && (!('isEdited' in incoming()) || incoming().isEdited == false)
+          && (!('editedAt' in incoming()) || incoming().editedAt == null)
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/conversations/$(playerId))
+            || existsAfter(/databases/$(database)/documents/conversations/$(playerId))
+          )
+          && (
+            (incoming().sender == 'player')
+            || (incoming().sender == 'admin' && hasAdminPermission('manageChat'))
+          );
+
+        allow update: if isValidId(messageId)
+          && isPlayerToken(playerId)
+          && isValidMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().playerId == existing().playerId
+          && incoming().sender == existing().sender
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/conversations/$(playerId))
+          && (
+            // Branch 1: Pin / Unpin message (both Admin and Player)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'pinnedAt', 'pinnedBy'])
+              && (
+                (hasAdminPermission('manageChat')
+                  && ((incoming().isPinned == true && incoming().pinnedAt == request.time && incoming().pinnedBy == 'admin')
+                    || (incoming().isPinned == false && incoming().pinnedAt == null && incoming().pinnedBy == null)))
+                || ((incoming().isPinned == true && incoming().pinnedAt == request.time && incoming().pinnedBy == 'player')
+                  || (incoming().isPinned == false && incoming().pinnedAt == null && incoming().pinnedBy == null))
+              ))
+            // Branch 2: Edit own message (Admin edits only Admin messages; Player edits only Player messages)
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['text', 'messageType', 'isEdited', 'editedAt'])
+              && incoming().isEdited == true
+              && incoming().editedAt == request.time
+              && incoming().attachmentId == existing().attachmentId
+              && incoming().attachmentUrl == existing().attachmentUrl
+              && (incoming().text.size() >= 1 || incoming().attachmentId != '' || incoming().attachmentUrl != '')
+              && (
+                (existing().sender == 'admin' && hasAdminPermission('manageChat'))
+                || existing().sender == 'player'
+              ))
+          );
+
+        // Admin can delete any message (Delete for Everyone); Player can delete only their own messages
+        allow delete: if isValidId(messageId)
+          && isPlayerToken(playerId)
+          && (hasAdminPermission('manageChat') || existing().sender == 'player');
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Chat Attachments & Chunks (Images, Screenshots, Documents)
+    // -------------------------------------------------------------------------
+    match /chat_attachments/{attachmentId} {
+      allow get: if isAttachmentToken(attachmentId);
+      allow list: if hasAdminPermission('manageChat') || hasAdminPermission('managePlatforms');
+
+      allow create: if isAttachmentToken(attachmentId)
+        && isValidAttachment(incoming())
+        && incoming().id == attachmentId
+        && incoming().createdAt == request.time
+        && (
+          (incoming().uploaderRole == 'player' && isPlayerToken(incoming().playerId))
+          || (
+            incoming().uploaderRole == 'admin'
+            && (
+              (incoming().playerId == 'admin_platform' && hasAdminPermission('managePlatforms'))
+              || (isPlayerToken(incoming().playerId) && hasAdminPermission('manageChat'))
+            )
+          )
+        );
+
+      allow delete: if isAttachmentToken(attachmentId)
+        && (
+          hasAdminPermission('manageChat')
+          || hasAdminPermission('managePlatforms')
+          || (existing().uploaderRole == 'player' && isPlayerToken(existing().playerId))
+        );
+
+      match /chunks/{chunkId} {
+        allow get: if isAttachmentToken(attachmentId) && chunkId.matches('^[0-9]{1,2}$');
+        allow list: if isAttachmentToken(attachmentId)
+          && (
+            hasAdminPermission('manageChat')
+            || hasAdminPermission('managePlatforms')
+            || exists(/databases/$(database)/documents/chat_attachments/$(attachmentId))
+            || existsAfter(/databases/$(database)/documents/chat_attachments/$(attachmentId))
+          );
+
+        allow create: if isAttachmentToken(attachmentId)
+          && chunkId.matches('^[0-9]{1,2}$')
+          && isValidAttachmentChunk(incoming())
+          && (
+            exists(/databases/$(database)/documents/chat_attachments/$(attachmentId))
+            || existsAfter(/databases/$(database)/documents/chat_attachments/$(attachmentId))
+          );
+
+        allow delete: if isAttachmentToken(attachmentId)
+          && isValidId(chunkId)
+          && (
+            hasAdminPermission('manageChat')
+            || hasAdminPermission('managePlatforms')
+            || (
+              exists(/databases/$(database)/documents/chat_attachments/$(attachmentId))
+              && get(/databases/$(database)/documents/chat_attachments/$(attachmentId)).data.uploaderRole == 'player'
+              && isPlayerToken(get(/databases/$(database)/documents/chat_attachments/$(attachmentId)).data.playerId)
+            )
+          );
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Admins Registry (Owner-managed; delegated admins can read ONLY their own record)
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isVerifiedAccount()
+        && isValidId(adminId)
+        && (isOwner() || adminId == adminKey());
+      allow list: if isOwner();
+      allow create: if isOwner()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().id == adminId
+        && incoming().email.lower() != 'jafrietsy@gmail.com'
+        && incoming().id == incoming().email.lower().replace('[^a-z0-9_-]', '_')
+        && incoming().createdByEmail.lower() == 'jafrietsy@gmail.com'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdByEmail == existing().createdByEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isOwner() && isValidId(adminId);
+    }
+  }
+}

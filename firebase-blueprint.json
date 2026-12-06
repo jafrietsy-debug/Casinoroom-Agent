@@ -1,0 +1,533 @@
+{
+  "entities": {
+    "Platform": {
+      "title": "Platform",
+      "description": "A gaming platform entry displayed in the MILON directory and managed by the admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier for the platform.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the gaming platform.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "description": "Short description of the gaming platform.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "logoKey": {
+          "type": "string",
+          "description": "Built-in emblem key or custom indicator.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "logoUrl": {
+          "type": "string",
+          "description": "Optional custom logo image URL or uploaded attachment reference.",
+          "maxLength": 2000
+        },
+        "webUrl": {
+          "type": "string",
+          "description": "Configurable external website URL (empty string if placeholder).",
+          "maxLength": 1000
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "Configurable external download URL (empty string if placeholder).",
+          "maxLength": 1000
+        },
+        "availability": {
+          "type": "string",
+          "description": "Current operational status label.",
+          "enum": ["online", "maintenance", "coming_soon", "vip_only"]
+        },
+        "accentColor": {
+          "type": "string",
+          "description": "Accent lighting theme for the platform card.",
+          "enum": ["gold", "purple", "blue", "pink", "crimson", "emerald"]
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display order index."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "logoKey",
+        "logoUrl",
+        "webUrl",
+        "downloadUrl",
+        "availability",
+        "accentColor",
+        "sortOrder",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Persistent anonymous player support conversation and live presence record.",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "description": "High-entropy anonymous browser player ID.",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^milon_[a-zA-Z0-9]{18,48}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Human-friendly short identifier for the anonymous browser session.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Browser and device summary.",
+          "maxLength": 80
+        },
+        "isOnline": {
+          "type": "boolean",
+          "description": "Real-time presence status."
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player was last active."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Preview snippet of the latest message.",
+          "maxLength": 200
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest message."
+        },
+        "lastMessageSender": {
+          "type": "string",
+          "description": "Sender of the latest message.",
+          "enum": ["player", "admin", "system"]
+        },
+        "unreadByAdmin": {
+          "type": "integer",
+          "description": "Count of unread messages waiting for admin."
+        },
+        "unreadByPlayer": {
+          "type": "integer",
+          "description": "Count of unread messages waiting for player."
+        },
+        "adminLastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin last read the thread."
+        },
+        "playerLastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when player last read the thread."
+        },
+        "status": {
+          "type": "string",
+          "description": "Conversation lifecycle state.",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the conversation was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the conversation was last modified."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether admin pinned this player to the top of the Players List."
+        },
+        "pinnedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player was pinned (null if unpinned)."
+        },
+        "isDeleted": {
+          "type": "boolean",
+          "description": "Soft-delete flag moving the conversation into the Admin Trash section."
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the conversation was moved to Trash (null if active)."
+        }
+      },
+      "required": [
+        "playerId",
+        "displayName",
+        "deviceLabel",
+        "isOnline",
+        "lastSeen",
+        "lastMessagePreview",
+        "lastMessageAt",
+        "lastMessageSender",
+        "unreadByAdmin",
+        "unreadByPlayer",
+        "adminLastReadAt",
+        "playerLastReadAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message within a player conversation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique message ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Owner anonymous player ID matching the parent conversation.",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^milon_[a-zA-Z0-9]{18,48}$"
+        },
+        "sender": {
+          "type": "string",
+          "description": "Role of the sender.",
+          "enum": ["player", "admin"]
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text body.",
+          "maxLength": 4000
+        },
+        "messageType": {
+          "type": "string",
+          "description": "Type of message payload.",
+          "enum": ["text", "image", "file", "link"]
+        },
+        "attachmentId": {
+          "type": "string",
+          "description": "Optional attachment document ID.",
+          "maxLength": 128
+        },
+        "attachmentUrl": {
+          "type": "string",
+          "description": "Optional Firebase Storage or resolved attachment URL.",
+          "maxLength": 2000
+        },
+        "attachmentName": {
+          "type": "string",
+          "description": "Original filename for attachments.",
+          "maxLength": 255
+        },
+        "attachmentMime": {
+          "type": "string",
+          "description": "MIME type for attachments.",
+          "maxLength": 120
+        },
+        "attachmentSize": {
+          "type": "integer",
+          "description": "Attachment file size in bytes."
+        },
+        "platformContext": {
+          "type": "string",
+          "description": "Optional platform name when initiated from a platform card.",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the message or link is pinned in the chat window."
+        },
+        "pinnedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was pinned (null if unpinned)."
+        },
+        "pinnedBy": {
+          "type": "string",
+          "description": "Role of the participant who pinned the message.",
+          "enum": ["player", "admin"]
+        },
+        "isEdited": {
+          "type": "boolean",
+          "description": "Whether the message text has been edited after sending."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last edit (null if unedited)."
+        }
+      },
+      "required": [
+        "id",
+        "playerId",
+        "sender",
+        "text",
+        "messageType",
+        "attachmentId",
+        "attachmentUrl",
+        "attachmentName",
+        "attachmentMime",
+        "attachmentSize",
+        "platformContext",
+        "createdAt"
+      ]
+    },
+    "ChatAttachment": {
+      "title": "ChatAttachment",
+      "description": "Metadata header for an uploaded file or image attachment.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unguessable attachment ID.",
+          "minLength": 22,
+          "maxLength": 64,
+          "pattern": "^att_[a-zA-Z0-9]{18,48}$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Associated player conversation ID or admin_asset.",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Sanitized original file name.",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Validated MIME type.",
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "application/pdf",
+            "text/plain",
+            "application/zip",
+            "application/x-zip-compressed"
+          ]
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Total file size in bytes (max 4MB)."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of data chunks (1..12)."
+        },
+        "uploaderRole": {
+          "type": "string",
+          "description": "Whether uploaded by player or admin.",
+          "enum": ["player", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of upload."
+        }
+      },
+      "required": [
+        "id",
+        "playerId",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "uploaderRole",
+        "createdAt"
+      ]
+    },
+    "AttachmentChunk": {
+      "title": "AttachmentChunk",
+      "description": "Bounded base64 slice of an uploaded attachment.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "Zero-based chunk index."
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64 payload chunk (max 650KB).",
+          "minLength": 1,
+          "maxLength": 665600
+        }
+      },
+      "required": ["index", "data"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Owner-authorized MILON administrator record with granular RBAC permissions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Normalized email-derived document key.",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified Google email address of the authorized admin.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display label for the admin user.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"]
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "manageChat": { "type": "boolean" },
+            "managePlatforms": { "type": "boolean" }
+          },
+          "required": ["manageChat", "managePlatforms"]
+        },
+        "createdByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "permissions",
+        "createdByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClockSync": {
+      "title": "ClockSync",
+      "description": "Server timestamp calibration probe for accurate Admin presence staleness evaluation.",
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ts"]
+    },
+    "WelcomeMessage": {
+      "title": "WelcomeMessage",
+      "description": "Admin-managed onboarding quick-reply welcome prompt shown to new players with dynamic [GAME NAME] support.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "text", "sortOrder", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/platforms/{platformId}": {
+      "schema": { "$ref": "#/entities/Platform" },
+      "description": "Public gaming platform catalog managed by authorized admins."
+    },
+    "/conversations/{playerId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Persistent player conversation metadata and real-time online/offline presence."
+    },
+    "/conversations/{playerId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time chat messages belonging to a player conversation."
+    },
+    "/chat_attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/ChatAttachment" },
+      "description": "Metadata for uploaded chat images, screenshots, and documents."
+    },
+    "/chat_attachments/{attachmentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AttachmentChunk" },
+      "description": "Bounded chunks for uploaded attachment data."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Owner-managed delegated admin accounts and granular permissions."
+    },
+    "/clock_sync/{uid}": {
+      "schema": { "$ref": "#/entities/ClockSync" },
+      "description": "Per-admin server clock calibration record."
+    },
+    "/welcome_messages/{welcomeId}": {
+      "schema": { "$ref": "#/entities/WelcomeMessage" },
+      "description": "Configurable welcome quick-messages displayed to new players in Live Chat."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MILON — Your Gaming World. One Destination.",
+  "description": "MILON is a dark luxury 3D gaming directory and real-time player support hub featuring curated gaming platforms, persistent messenger-style live chat, and an admin management dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
