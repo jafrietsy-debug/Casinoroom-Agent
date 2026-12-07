@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Menu, MessageSquare, X } from 'lucide-react';
 import { PageView } from '../types';
 import { MILON_HEADER_LOGO } from './BrandAssets';
+import { HeaderSocialBar, MobileDrawerSocialSection } from './SocialBrandLinks';
 
 interface NavbarProps {
   currentPage: PageView;
@@ -51,7 +52,7 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
         </button>
 
         {/* Zone 2: Clean Golden-Highlighted Navigation Links */}
-        <nav className="hidden md:flex items-center gap-7 lg:gap-9" aria-label="Primary navigation">
+        <nav className="hidden md:flex items-center gap-6 xl:gap-9" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const active = currentPage === item.id;
             return (
@@ -79,8 +80,9 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
           })}
         </nav>
 
-        {/* Zone 3: Rounded Golden Live Support CTA + Compact Mobile Toggle */}
+        {/* Zone 3: Separated Social/Contact Groups + Live Support CTA + Compact Mobile Toggle */}
         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+          <HeaderSocialBar />
           <button
             type="button"
             onClick={onOpenChat}
@@ -127,6 +129,7 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
               </button>
             );
           })}
+          <MobileDrawerSocialSection />
         </div>
       )}
     </header>

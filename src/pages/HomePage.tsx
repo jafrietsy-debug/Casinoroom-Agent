@@ -22,6 +22,7 @@ import {
   resolveBrandAssetUrl,
 } from '../components/BrandAssets';
 import { PlatformCard } from '../components/PlatformCard';
+import { HomepageSocialSection } from '../components/SocialBrandLinks';
 import { resolveAttachmentDataUrl } from '../services/attachmentService';
 import { launchExternalUrl, sanitizeExternalUrl } from '../services/platformService';
 
@@ -621,6 +622,9 @@ export function HomePage({ platforms, onNavigate, onOpenChat }: HomePageProps) {
           </div>
         </div>
       </section>
+
+      {/* 5. Separated Follow MILON (Social Pages) & Contact MILON (Direct Messages) */}
+      <HomepageSocialSection />
       </div>
     </div>
   );
