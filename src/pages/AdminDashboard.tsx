@@ -665,7 +665,15 @@ export function AdminDashboard({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Google Sign-In is blocked for "${host}". Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`,
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+      }
     }
   };
 
