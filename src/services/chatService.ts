@@ -21,6 +21,10 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ChatMessageRecord, ConversationRecord, MessageType, SenderRole } from '../types';
 import { deletePlayerAttachments, deleteSingleAttachment } from './attachmentService';
 import { getDeviceLabel, getPlayerDisplayName } from './playerIdentity';
+import {
+  triggerAdminPushForPlayerMessage,
+  triggerPlayerPushForAdminReply,
+} from './pushNotificationService';
 
 const ensureInFlight = new Map<string, Promise<void>>();
 
@@ -427,6 +431,7 @@ export async function sendPlayerMessage(
     });
 
     await batch.commit();
+    void triggerAdminPushForPlayerMessage(playerId, msgId);
     return msgId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `conversations/${playerId}/messages/${msgId}`);
@@ -505,6 +510,7 @@ export async function sendAdminMessage(
     });
 
     await batch.commit();
+    void triggerPlayerPushForAdminReply(playerId, msgId);
     return msgId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `conversations/${playerId}/messages/${msgId}`);

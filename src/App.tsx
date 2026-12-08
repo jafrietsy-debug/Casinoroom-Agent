@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PageView,
   PlatformItem,
@@ -15,7 +15,18 @@ import { PlatformsPage } from './pages/PlatformsPage';
 import { RulesPage } from './pages/RulesPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { LiveChatWidget } from './components/LiveChatWidget';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { getOrCreatePlayerId } from './services/playerIdentity';
+import { registerPwaServiceWorker } from './services/pwaService';
+import {
+  checkPushCapability,
+  disablePushNotifications,
+  enablePushNotifications,
+  getBrowserPermissionState,
+  subscribeForegroundPushMessages,
+  syncPushTokenIfGranted,
+  type PushEnableResult,
+} from './services/pushNotificationService';
 import { subscribePlatforms } from './services/platformService';
 import {
   DEFAULT_WELCOME_MESSAGES,
@@ -63,16 +74,31 @@ export default function App() {
 
   const [chatOpen, setChatOpen] = useState(false);
   const [chatPlatformContext, setChatPlatformContext] = useState('');
+  const chatOpenRef = useRef(chatOpen);
+  chatOpenRef.current = chatOpen;
+
+  const [playerPushEnabled, setPlayerPushEnabled] = useState(false);
+  const [playerPushPermission, setPlayerPushPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getBrowserPermissionState());
+  const [playerPushSupported, setPlayerPushSupported] = useState(false);
+  const [playerRequiresIosHome, setPlayerRequiresIosHome] = useState(false);
+  const [playerHasVapidKey, setPlayerHasVapidKey] = useState(false);
+  const [playerPushBusy, setPlayerPushBusy] = useState(false);
+  const [playerPushFeedback, setPlayerPushFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const isPlayerView = currentPage !== 'admin';
 
-  // Sync URL cleanly for shareable navigation and clean redirects from private /admin
+  // Sync clean canonical URLs for shareable/indexable navigation while preserving hash compatibility
   const handleNavigate = useCallback((page: PageView) => {
     setCurrentPage(page);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/');
+    const targetPath = page === 'home' ? '/' : `/${page}`;
+    if (window.location.pathname !== targetPath || window.location.hash) {
+      window.history.pushState(null, '', targetPath);
     }
-    window.location.hash = page === 'home' ? '' : `#/${page}`;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -85,6 +111,284 @@ export default function App() {
       window.removeEventListener('popstate', onRouteChange);
     };
   }, []);
+
+  // Register unified PWA + FCM Service Worker and handle notification click deep-links
+  useEffect(() => {
+    void registerPwaServiceWorker();
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('openChat') === '1' && !window.location.pathname.startsWith('/admin')) {
+        setChatOpen(true);
+        const cleanPath = window.location.pathname || '/';
+        window.history.replaceState(null, '', cleanPath);
+      }
+    }
+
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || msg.type !== 'MILON_OPEN_CHAT') return;
+      if (msg.role === 'admin') {
+        const pid = typeof msg.playerId === 'string' ? msg.playerId : '';
+        const targetSearch = pid ? `?playerId=${encodeURIComponent(pid)}` : '';
+        const target = `/admin${targetSearch}`;
+        setCurrentPage('admin');
+        if (window.location.pathname !== '/admin' || window.location.search !== targetSearch) {
+          window.history.pushState(null, '', target);
+        }
+        window.dispatchEvent(
+          new CustomEvent('milon:open-admin-player', { detail: { playerId: pid } }),
+        );
+      } else {
+        setCurrentPage((prev) => (prev === 'admin' ? 'home' : prev));
+        if (window.location.pathname.startsWith('/admin')) {
+          window.history.pushState(null, '', '/');
+        }
+        setChatOpen(true);
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
+
+  // Sync player push notification capabilities & active token when on player views
+  useEffect(() => {
+    if (!isPlayerView) return;
+    let active = true;
+
+    const refreshPushState = async () => {
+      const cap = await checkPushCapability();
+      if (!active) return;
+      setPlayerPushSupported(cap.supported);
+      setPlayerRequiresIosHome(cap.requiresIosHomeScreen);
+      setPlayerPushPermission(cap.permission);
+      setPlayerHasVapidKey(cap.hasVapidKey);
+
+      if (cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
+        const synced = await syncPushTokenIfGranted({ role: 'player', playerId });
+        if (active) setPlayerPushEnabled(synced.enabled);
+      } else if (active) {
+        setPlayerPushEnabled(false);
+      }
+    };
+
+    void refreshPushState();
+
+    const unsubForeground = subscribeForegroundPushMessages({
+      role: 'player',
+      shouldSuppressNotification: () =>
+        chatOpenRef.current &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus(),
+    });
+
+    return () => {
+      active = false;
+      unsubForeground();
+    };
+  }, [isPlayerView, playerId]);
+
+  const handleEnablePlayerPush = useCallback(async (): Promise<PushEnableResult> => {
+    setPlayerPushBusy(true);
+    setPlayerPushFeedback(null);
+    try {
+      const res = await enablePushNotifications({ role: 'player', playerId });
+      setPlayerPushPermission(res.permission);
+      if (res.ok) {
+        setPlayerPushEnabled(true);
+        setPlayerPushFeedback({
+          type: 'success',
+          text: 'Instant reply notifications enabled on this device.',
+        });
+      } else {
+        setPlayerPushEnabled(false);
+        if (res.error) {
+          setPlayerPushFeedback({ type: 'error', text: res.error });
+        }
+      }
+      return res;
+    } finally {
+      setPlayerPushBusy(false);
+    }
+  }, [playerId]);
+
+  const handleDisablePlayerPush = useCallback(async () => {
+    setPlayerPushBusy(true);
+    setPlayerPushFeedback(null);
+    try {
+      await disablePushNotifications({ role: 'player', playerId });
+      setPlayerPushEnabled(false);
+      setPlayerPushFeedback({
+        type: 'success',
+        text: 'Notifications paused on this device.',
+      });
+    } finally {
+      setPlayerPushBusy(false);
+    }
+  }, [playerId]);
+
+  // Keep SEO title, meta description, canonical URL, OpenGraph, Twitter, robots, and structured data synced per route
+  useEffect(() => {
+    const seoByPage: Record<
+      PageView,
+      { title: string; description: string; robots: string }
+    > = {
+      home: {
+        title: 'MILON Gaming Hub — Official Platforms & Live Support',
+        description:
+          'Explore verified MILON Gaming Hub platforms including Ultra Panda, Vblink, Game Vault, Juwa, Orion Stars, Fire Kirin, and Panda Master with 24/7 live chat.',
+        robots: 'index, follow',
+      },
+      platforms: {
+        title: 'MILON Gaming Platforms — Official Web & Download Links',
+        description:
+          'Browse the complete MILON Gaming Hub directory for official web portals, download links, live status, and instant player support across every game room.',
+        robots: 'index, follow',
+      },
+      rules: {
+        title: 'MILON Rules & Fair Play Guidelines — Player Support',
+        description:
+          'Read MILON Gaming Hub fair play policies, account security rules, file-sharing guidelines, and responsible gaming standards for safe player support.',
+        robots: 'index, follow',
+      },
+      admin: {
+        title: 'MILON Admin Panel — Private Command Center',
+        description: 'Private authenticated administration console for MILON Gaming Hub.',
+        robots: 'noindex, nofollow',
+      },
+    };
+
+    const meta = seoByPage[currentPage];
+    const routePath = currentPage === 'home' ? '/' : `/${currentPage}`;
+    const canonicalUrl = `https://www.milongaminghub.online${routePath}`;
+
+    document.title = meta.title;
+
+    const setMetaTag = (attrName: 'name' | 'property', attrValue: string, content: string) => {
+      let el = document.querySelector<HTMLMetaElement>(`meta[${attrName}="${attrValue}"]`);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attrName, attrValue);
+        document.head.appendChild(el);
+      }
+      el.content = content;
+    };
+
+    setMetaTag('name', 'description', meta.description);
+    setMetaTag('name', 'robots', meta.robots);
+    setMetaTag('property', 'og:url', canonicalUrl);
+    setMetaTag('property', 'og:title', meta.title);
+    setMetaTag('property', 'og:description', meta.description);
+    setMetaTag('name', 'twitter:title', meta.title);
+    setMetaTag('name', 'twitter:description', meta.description);
+
+    let canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalUrl;
+
+    const scriptId = 'milon-page-jsonld';
+    const existingScript = document.getElementById(scriptId);
+    if (currentPage === 'admin') {
+      existingScript?.remove();
+      return;
+    }
+
+    const structuredData =
+      currentPage === 'platforms'
+        ? {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'CollectionPage',
+                name: meta.title,
+                url: canonicalUrl,
+                description: meta.description,
+                isPartOf: { '@id': 'https://www.milongaminghub.online/#website' },
+              },
+              {
+                '@type': 'ItemList',
+                name: 'MILON Featured Gaming Platforms',
+                itemListElement: platforms.map((item, idx) => ({
+                  '@type': 'ListItem',
+                  position: idx + 1,
+                  name: item.name,
+                  url: item.webUrl || item.downloadUrl || canonicalUrl,
+                })),
+              },
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  {
+                    '@type': 'ListItem',
+                    position: 1,
+                    name: 'Home',
+                    item: 'https://www.milongaminghub.online/',
+                  },
+                  {
+                    '@type': 'ListItem',
+                    position: 2,
+                    name: 'Platforms',
+                    item: 'https://www.milongaminghub.online/platforms',
+                  },
+                ],
+              },
+            ],
+          }
+        : currentPage === 'rules'
+          ? {
+              '@context': 'https://schema.org',
+              '@graph': [
+                {
+                  '@type': 'WebPage',
+                  name: meta.title,
+                  url: canonicalUrl,
+                  description: meta.description,
+                  isPartOf: { '@id': 'https://www.milongaminghub.online/#website' },
+                },
+                {
+                  '@type': 'BreadcrumbList',
+                  itemListElement: [
+                    {
+                      '@type': 'ListItem',
+                      position: 1,
+                      name: 'Home',
+                      item: 'https://www.milongaminghub.online/',
+                    },
+                    {
+                      '@type': 'ListItem',
+                      position: 2,
+                      name: 'Rules & Guidelines',
+                      item: 'https://www.milongaminghub.online/rules',
+                    },
+                  ],
+                },
+              ],
+            }
+          : {
+              '@context': 'https://schema.org',
+              '@type': 'WebPage',
+              name: meta.title,
+              url: canonicalUrl,
+              description: meta.description,
+              isPartOf: { '@id': 'https://www.milongaminghub.online/#website' },
+            };
+
+    const jsonScript = existingScript ?? document.createElement('script');
+    jsonScript.id = scriptId;
+    jsonScript.setAttribute('type', 'application/ld+json');
+    jsonScript.textContent = JSON.stringify(structuredData);
+    if (!existingScript) {
+      document.head.appendChild(jsonScript);
+    }
+  }, [currentPage, platforms]);
 
   // Subscribe to gaming platforms
   useEffect(() => {
@@ -247,6 +551,8 @@ export default function App() {
 
         <Footer onNavigate={handleNavigate} onOpenChat={() => handleOpenChat()} />
 
+        <OfflineIndicator />
+
         {currentPage !== 'admin' && (
           <LiveChatWidget
             playerId={playerId}
@@ -262,6 +568,17 @@ export default function App() {
             onClearContext={() => setChatPlatformContext('')}
             onOptimisticMessage={handleOptimisticMessage}
             onRollbackOptimisticMessage={handleRollbackOptimisticMessage}
+            pushSettings={{
+              enabled: playerPushEnabled,
+              permission: playerPushPermission,
+              supported: playerPushSupported,
+              requiresIosHomeScreen: playerRequiresIosHome,
+              hasVapidKey: playerHasVapidKey,
+              busy: playerPushBusy,
+              feedback: playerPushFeedback,
+              onEnable: handleEnablePlayerPush,
+              onDisable: handleDisablePlayerPush,
+            }}
           />
         )}
       </div>

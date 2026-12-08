@@ -6,7 +6,7 @@ import {
   SocialLinkItem,
 } from '../config/socialLinks';
 
-function SocialBrandIcon({ id, className = 'w-4 h-4' }: { id: SocialLinkItem['id']; className?: string }) {
+export function SocialBrandIcon({ id, className = 'w-4 h-4' }: { id: SocialLinkItem['id']; className?: string }) {
   const uid = useId().replace(/:/g, '');
   const igProfileGradId = `milonIgProfile-${uid}`;
   const messengerGradId = `milonMessenger-${uid}`;

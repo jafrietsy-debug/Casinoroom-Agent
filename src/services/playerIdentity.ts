@@ -39,6 +39,10 @@ function writeCookie(name: string, value: string): void {
   }
 }
 
+export function isValidPlayerId(value: string | null | undefined): boolean {
+  return Boolean(value && PLAYER_ID_REGEX.test(value));
+}
+
 export function getOrCreatePlayerId(): string {
   try {
     const fromStorage = localStorage.getItem(PLAYER_ID_KEY);
@@ -51,6 +55,16 @@ export function getOrCreatePlayerId(): string {
     if (fromCookie && PLAYER_ID_REGEX.test(fromCookie)) {
       localStorage.setItem(PLAYER_ID_KEY, fromCookie);
       return fromCookie;
+    }
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const deepLinked = params.get('playerId');
+      if (deepLinked && PLAYER_ID_REGEX.test(deepLinked) && !window.location.pathname.startsWith('/admin')) {
+        localStorage.setItem(PLAYER_ID_KEY, deepLinked);
+        writeCookie(PLAYER_COOKIE_NAME, deepLinked);
+        return deepLinked;
+      }
     }
 
     const freshId = `milon_${generateSecureToken(24)}`;

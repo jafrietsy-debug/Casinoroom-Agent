@@ -236,6 +236,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll([
+          'id', 'role', 'ownerId', 'adminEmail', 'playerId', 'token',
+          'enabled', 'platform', 'browser', 'isStandalone', 'deviceLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'role', 'ownerId', 'adminEmail', 'playerId', 'token',
+          'enabled', 'platform', 'browser', 'isStandalone', 'deviceLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() >= 10 && data.id.size() <= 128
+        && data.role in ['admin', 'player']
+        && isValidId(data.ownerId)
+        && data.ownerId.size() <= 128
+        && data.adminEmail is string && data.adminEmail.size() <= 200
+        && data.playerId is string && data.playerId.size() <= 64
+        && data.token is string && data.token.size() >= 20 && data.token.size() <= 512
+        && data.enabled is bool
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 32
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 64
+        && data.isStandalone is bool
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Startup Connection Probe & Admin Server Clock Calibration
     // -------------------------------------------------------------------------
@@ -516,6 +544,82 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isOwner() && isValidId(adminId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Push Notification Subscriptions & Server-Only Dispatch Receipts
+    // -------------------------------------------------------------------------
+    match /push_subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId)
+        && (
+          (hasAdminPermission('manageChat')
+            && subscriptionId.matches('^adm_' + request.auth.uid + '_[a-zA-Z0-9]{8,40}$'))
+          || (subscriptionId.matches('^plr_milon_[a-zA-Z0-9]{18,48}_[a-zA-Z0-9]{8,40}$')
+            && (resource == null
+              || (resource.data.role == 'player'
+                && isPlayerToken(resource.data.playerId)
+                && subscriptionId.matches('^plr_' + resource.data.playerId + '_[a-zA-Z0-9]{8,40}$'))))
+        );
+
+      allow list: if hasAdminPermission('manageChat')
+        && resource.data.role == 'admin'
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isValidId(subscriptionId)
+        && isValidPushSubscription(incoming())
+        && incoming().id == subscriptionId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (hasAdminPermission('manageChat')
+            && incoming().role == 'admin'
+            && incoming().ownerId == request.auth.uid
+            && incoming().adminEmail.lower() == request.auth.token.email.lower()
+            && incoming().playerId == ''
+            && subscriptionId.matches('^adm_' + request.auth.uid + '_[a-zA-Z0-9]{8,40}$'))
+          || (incoming().role == 'player'
+            && isPlayerToken(incoming().playerId)
+            && incoming().ownerId == incoming().playerId
+            && incoming().adminEmail == ''
+            && subscriptionId.matches('^plr_' + incoming().playerId + '_[a-zA-Z0-9]{8,40}$'))
+        );
+
+      allow update: if isValidId(subscriptionId)
+        && isValidPushSubscription(incoming())
+        && incoming().id == existing().id
+        && incoming().role == existing().role
+        && incoming().ownerId == existing().ownerId
+        && incoming().adminEmail == existing().adminEmail
+        && incoming().playerId == existing().playerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'token', 'enabled', 'platform', 'browser', 'isStandalone', 'deviceLabel', 'updatedAt'
+        ])
+        && (
+          (hasAdminPermission('manageChat')
+            && existing().role == 'admin'
+            && existing().ownerId == request.auth.uid
+            && subscriptionId.matches('^adm_' + request.auth.uid + '_[a-zA-Z0-9]{8,40}$'))
+          || (existing().role == 'player'
+            && isPlayerToken(existing().playerId)
+            && subscriptionId.matches('^plr_' + existing().playerId + '_[a-zA-Z0-9]{8,40}$'))
+        );
+
+      allow delete: if isValidId(subscriptionId)
+        && (
+          (hasAdminPermission('manageChat')
+            && existing().role == 'admin'
+            && existing().ownerId == request.auth.uid
+            && subscriptionId.matches('^adm_' + request.auth.uid + '_[a-zA-Z0-9]{8,40}$'))
+          || (existing().role == 'player'
+            && isPlayerToken(existing().playerId)
+            && subscriptionId.matches('^plr_' + existing().playerId + '_[a-zA-Z0-9]{8,40}$'))
+        );
+    }
+
+    match /push_receipts/{receiptId} {
+      allow read, write: if false;
     }
   }
 }

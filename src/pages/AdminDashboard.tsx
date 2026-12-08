@@ -9,6 +9,9 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Bell,
+  BellOff,
+  BellRing,
   CheckCircle2,
   Crown,
   Database,
@@ -80,8 +83,23 @@ import {
   saveWelcomeMessage,
 } from '../services/welcomeMessageService';
 import { formatFileSize, uploadChatAttachment } from '../services/attachmentService';
+import { isValidPlayerId } from '../services/playerIdentity';
+import {
+  buildPushSubscriptionId,
+  checkPushCapability,
+  disablePushNotifications,
+  enablePushNotifications,
+  fetchPushServerStatus,
+  getBrowserPermissionState,
+  removeAdminPushDevice,
+  subscribeAdminPushDevices,
+  subscribeForegroundPushMessages,
+  syncPushTokenIfGranted,
+  type PushDeviceRecord,
+} from '../services/pushNotificationService';
 import { MessageBubble } from '../components/MessageBubble';
 import { PinnedMessagesBar } from '../components/PinnedMessagesBar';
+import { PushNotificationSettingsPanel } from '../components/PushNotificationBanner';
 import { PlatformCrest } from '../components/BrandAssets';
 
 interface AdminDashboardProps {
@@ -181,12 +199,34 @@ export function AdminDashboard({
   const [adminMgmtError, setAdminMgmtError] = useState<string | null>(null);
   const [confirmDeleteAdminId, setConfirmDeleteAdminId] = useState<string | null>(null);
 
+  // Admin Push Notification state
+  const [adminPushPanelOpen, setAdminPushPanelOpen] = useState(false);
+  const [adminPushEnabled, setAdminPushEnabled] = useState(false);
+  const [adminPushPermission, setAdminPushPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getBrowserPermissionState());
+  const [adminPushSupported, setAdminPushSupported] = useState(false);
+  const [adminRequiresIosHome, setAdminRequiresIosHome] = useState(false);
+  const [adminHasVapidKey, setAdminHasVapidKey] = useState(false);
+  const [adminPushBusy, setAdminPushBusy] = useState(false);
+  const [adminPushFeedback, setAdminPushFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [adminPushDevices, setAdminPushDevices] = useState<PushDeviceRecord[]>([]);
+  const [serverPushConfigured, setServerPushConfigured] = useState<boolean | null>(null);
+  const [serverPushDiagnostic, setServerPushDiagnostic] = useState<string | null>(null);
+
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const prevSelectedPlayerRef = useRef<string | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
   const replyFileRef = useRef<HTMLInputElement | null>(null);
   const logoFileRef = useRef<HTMLInputElement | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const selectedPlayerIdRef = useRef(selectedPlayerId);
+  selectedPlayerIdRef.current = selectedPlayerId;
 
   const canManageChat = Boolean(adminSession?.permissions.manageChat);
   const canManagePlatforms = Boolean(adminSession?.permissions.managePlatforms);
@@ -303,6 +343,156 @@ export function AdminDashboard({
       (err) => setAdminMgmtError(err.message),
     );
   }, [isOwner]);
+
+  // 5. Open specific player thread when launched from an Admin push notification (?playerId=... or SW message)
+  useEffect(() => {
+    if (!canManageChat) return;
+
+    const openPlayerThread = (pid: string | null | undefined) => {
+      if (!pid || !isValidPlayerId(pid)) return;
+      setActiveTab('chat');
+      setConvFilter('all');
+      setSelectedPlayerId(pid);
+    };
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const pid = params.get('playerId');
+      if (pid && isValidPlayerId(pid)) {
+        openPlayerThread(pid);
+        window.history.replaceState(null, '', '/admin');
+      }
+    }
+
+    const onCustomOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ playerId?: string }>).detail;
+      openPlayerThread(detail?.playerId);
+    };
+
+    window.addEventListener('milon:open-admin-player', onCustomOpen);
+    return () => {
+      window.removeEventListener('milon:open-admin-player', onCustomOpen);
+    };
+  }, [canManageChat]);
+
+  // 6. Admin Push Notifications lifecycle (token sync, multi-device list, foreground notifications, server status)
+  useEffect(() => {
+    if (!canManageChat || !user?.uid || !adminSession?.email) {
+      setAdminPushDevices([]);
+      setAdminPushEnabled(false);
+      return;
+    }
+
+    let active = true;
+
+    const refreshAdminPush = async () => {
+      const [cap, status] = await Promise.all([
+        checkPushCapability(),
+        fetchPushServerStatus(),
+      ]);
+      if (!active) return;
+
+      setAdminPushSupported(cap.supported);
+      setAdminRequiresIosHome(cap.requiresIosHomeScreen);
+      setAdminPushPermission(cap.permission);
+      setAdminHasVapidKey(cap.hasVapidKey);
+      setServerPushConfigured(status ? status.configured : null);
+      setServerPushDiagnostic(status?.diagnosticDetail || null);
+
+      if (cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
+        const synced = await syncPushTokenIfGranted({
+          role: 'admin',
+          adminUid: user.uid,
+          adminEmail: adminSession.email,
+        });
+        if (active) setAdminPushEnabled(synced.enabled);
+      } else if (active) {
+        setAdminPushEnabled(false);
+      }
+    };
+
+    void refreshAdminPush();
+
+    const unsubDevices = subscribeAdminPushDevices(user.uid, (devices) => {
+      if (active) setAdminPushDevices(devices);
+    });
+
+    const unsubForeground = subscribeForegroundPushMessages({
+      role: 'admin',
+      shouldSuppressNotification: (data) =>
+        activeTabRef.current === 'chat' &&
+        Boolean(data.playerId) &&
+        selectedPlayerIdRef.current === data.playerId &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus(),
+    });
+
+    return () => {
+      active = false;
+      unsubDevices();
+      unsubForeground();
+    };
+  }, [canManageChat, user?.uid, adminSession?.email]);
+
+  const handleEnableAdminPush = async () => {
+    if (!canManageChat || !user?.uid || !adminSession?.email) return;
+    setAdminPushBusy(true);
+    setAdminPushFeedback(null);
+    try {
+      const res = await enablePushNotifications({
+        role: 'admin',
+        adminUid: user.uid,
+        adminEmail: adminSession.email,
+      });
+      setAdminPushPermission(res.permission);
+      if (res.ok) {
+        setAdminPushEnabled(true);
+        setAdminPushFeedback({
+          type: 'success',
+          text: 'Admin push alerts enabled for this device.',
+        });
+      } else {
+        setAdminPushEnabled(false);
+        if (res.error) {
+          setAdminPushFeedback({ type: 'error', text: res.error });
+        }
+      }
+    } finally {
+      setAdminPushBusy(false);
+    }
+  };
+
+  const handleDisableAdminPush = async () => {
+    if (!canManageChat || !user?.uid) return;
+    setAdminPushBusy(true);
+    setAdminPushFeedback(null);
+    try {
+      await disablePushNotifications({ role: 'admin', adminUid: user.uid });
+      setAdminPushEnabled(false);
+      setAdminPushFeedback({
+        type: 'success',
+        text: 'Admin push alerts disabled on this device.',
+      });
+    } finally {
+      setAdminPushBusy(false);
+    }
+  };
+
+  const handleRemoveAdminDevice = async (subId: string) => {
+    if (!canManageChat || !user?.uid) return;
+    setAdminPushFeedback(null);
+    try {
+      await removeAdminPushDevice(subId);
+      if (subId === buildPushSubscriptionId('admin', user.uid)) {
+        setAdminPushEnabled(false);
+      }
+    } catch (err) {
+      setAdminPushFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to remove device.',
+      });
+    }
+  };
 
   const selectedConversation = useMemo(
     () => conversations.find((c) => c.playerId === selectedPlayerId) || null,
@@ -1052,6 +1242,34 @@ export function AdminDashboard({
             )}
           </div>
 
+          {canManageChat && (
+            <button
+              type="button"
+              onClick={() => setAdminPushPanelOpen((prev) => !prev)}
+              aria-expanded={adminPushPanelOpen}
+              className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                adminPushPanelOpen
+                  ? 'border-[#FFD24A]/60 bg-[#FFD24A]/15 text-[#FFD24A]'
+                  : adminPushEnabled && adminPushPermission === 'granted'
+                    ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
+                    : adminPushPermission === 'denied'
+                      ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+                      : 'border-[#FFD24A]/35 bg-[#FFD24A]/10 text-[#FFD24A] hover:bg-[#FFD24A]/20'
+              }`}
+            >
+              {adminPushEnabled && adminPushPermission === 'granted' ? (
+                <BellRing className="w-3.5 h-3.5" />
+              ) : adminPushPermission === 'denied' ? (
+                <BellOff className="w-3.5 h-3.5" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {adminPushEnabled && adminPushPermission === 'granted' ? 'Alerts On' : 'Alerts'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => signOut(auth)}
@@ -1062,6 +1280,28 @@ export function AdminDashboard({
           </button>
         </div>
       </div>
+
+      {/* Expandable Admin Push Notification Settings */}
+      {canManageChat && adminPushPanelOpen && user?.uid && (
+        <PushNotificationSettingsPanel
+          role="admin"
+          enabled={adminPushEnabled}
+          permission={adminPushPermission}
+          supported={adminPushSupported}
+          requiresIosHomeScreen={adminRequiresIosHome}
+          hasVapidKey={adminHasVapidKey}
+          busy={adminPushBusy}
+          feedback={adminPushFeedback}
+          serverConfigured={serverPushConfigured}
+          serverDiagnosticDetail={serverPushDiagnostic}
+          adminDevices={adminPushDevices}
+          currentDeviceSubId={buildPushSubscriptionId('admin', user.uid)}
+          onEnable={handleEnableAdminPush}
+          onDisable={handleDisableAdminPush}
+          onRemoveDevice={handleRemoveAdminDevice}
+          onClose={() => setAdminPushPanelOpen(false)}
+        />
+      )}
 
       {/* TAB 1: LIVE CHAT MANAGEMENT (Permitted only) */}
       {activeTab === 'chat' && canManageChat && (

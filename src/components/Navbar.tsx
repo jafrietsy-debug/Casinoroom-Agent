@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Menu, MessageSquare, X } from 'lucide-react';
 import { PageView } from '../types';
 import { MILON_HEADER_LOGO } from './BrandAssets';
+import { PWAInstallButton } from './PWAInstallButton';
 import { HeaderSocialBar, MobileDrawerSocialSection } from './SocialBrandLinks';
 
 interface NavbarProps {
@@ -82,6 +83,7 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
 
         {/* Zone 3: Separated Social/Contact Groups + Live Support CTA + Compact Mobile Toggle */}
         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+          <PWAInstallButton compact className="hidden sm:inline-flex" />
           <HeaderSocialBar />
           <button
             type="button"
@@ -130,6 +132,9 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
             );
           })}
           <MobileDrawerSocialSection />
+          <div className="pt-2 flex justify-start">
+            <PWAInstallButton compact />
+          </div>
         </div>
       )}
     </header>

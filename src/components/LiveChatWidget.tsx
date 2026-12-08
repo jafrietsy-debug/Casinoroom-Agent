@@ -1,5 +1,9 @@
 import { ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
+  BellRing,
+  ExternalLink,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -10,9 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { ChatMessageRecord, ConversationRecord, WelcomeMessageItem } from '../types';
+import { CONTACT_MILON_LINKS } from '../config/socialLinks';
+import type { PushEnableResult } from '../services/pushNotificationService';
 import { MilonMascotAvatar } from './BrandAssets';
 import { MessageBubble } from './MessageBubble';
 import { PinnedMessagesBar } from './PinnedMessagesBar';
+import { PushNotificationSettingsPanel } from './PushNotificationBanner';
+import { SocialBrandIcon } from './SocialBrandLinks';
 import {
   extractNameFromPlayerReply,
   getPlayerDisplayName,
@@ -28,6 +36,18 @@ import {
 } from '../services/chatService';
 import { formatWelcomeMessageText } from '../services/welcomeMessageService';
 
+export interface LiveChatPushSettings {
+  enabled: boolean;
+  permission: NotificationPermission | 'unsupported';
+  supported: boolean;
+  requiresIosHomeScreen: boolean;
+  hasVapidKey: boolean;
+  busy: boolean;
+  feedback: { type: 'success' | 'error'; text: string } | null;
+  onEnable: () => Promise<PushEnableResult | void> | void;
+  onDisable: () => Promise<void> | void;
+}
+
 interface LiveChatWidgetProps {
   playerId: string;
   conversation: ConversationRecord | null;
@@ -42,6 +62,7 @@ interface LiveChatWidgetProps {
   onClearContext: () => void;
   onOptimisticMessage?: (msg: ChatMessageRecord) => void;
   onRollbackOptimisticMessage?: (msgId: string) => void;
+  pushSettings?: LiveChatPushSettings;
 }
 
 export function LiveChatWidget({
@@ -58,6 +79,7 @@ export function LiveChatWidget({
   onClearContext,
   onOptimisticMessage,
   onRollbackOptimisticMessage,
+  pushSettings,
 }: LiveChatWidgetProps) {
   const [text, setText] = useState('');
   const [stagedFile, setStagedFile] = useState<File | null>(null);
@@ -70,6 +92,14 @@ export function LiveChatWidget({
   const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
   const [awaitingNameReply, setAwaitingNameReply] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pushPanelOpen, setPushPanelOpen] = useState(false);
+  const [pushNudgeDismissed, setPushNudgeDismissed] = useState(() => {
+    try {
+      return sessionStorage.getItem('milon_player_push_nudge_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -79,6 +109,9 @@ export function LiveChatWidget({
   const hasStartedEmptyOnboardingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const unreadCount = conversation?.unreadByPlayer || 0;
+  const messengerLink =
+    CONTACT_MILON_LINKS.find((link) => link.id === 'facebook-messenger')?.href ||
+    'https://m.me/milongaminghub';
 
   if (messagesLoaded && messages.length === 0) {
     hasStartedEmptyOnboardingRef.current = true;
@@ -398,15 +431,123 @@ export function LiveChatWidget({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close live chat"
-              className="p-2 rounded-lg text-[#B8B4CC] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {pushSettings && (
+                <button
+                  type="button"
+                  onClick={() => setPushPanelOpen((prev) => !prev)}
+                  aria-label="Notification settings"
+                  aria-expanded={pushPanelOpen}
+                  title={
+                    pushSettings.enabled && pushSettings.permission === 'granted'
+                      ? 'Reply notifications enabled'
+                      : pushSettings.permission === 'denied'
+                        ? 'Notifications blocked — click for instructions'
+                        : 'Enable reply notifications'
+                  }
+                  className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+                    pushPanelOpen
+                      ? 'bg-[#FFD24A]/20 text-[#FFD24A]'
+                      : pushSettings.enabled && pushSettings.permission === 'granted'
+                        ? 'text-[#4ADE80] hover:bg-[#22C55E]/15'
+                        : pushSettings.permission === 'denied'
+                          ? 'text-[#F87171] hover:bg-[#EF4444]/15'
+                          : 'text-[#FFD24A] hover:bg-[#FFD24A]/15'
+                  }`}
+                >
+                  {pushSettings.enabled && pushSettings.permission === 'granted' ? (
+                    <BellRing className="w-4 h-4" />
+                  ) : pushSettings.permission === 'denied' ? (
+                    <BellOff className="w-4 h-4" />
+                  ) : (
+                    <Bell className="w-4 h-4" />
+                  )}
+                  {!pushSettings.enabled &&
+                    pushSettings.permission !== 'denied' &&
+                    (pushSettings.supported || pushSettings.requiresIosHomeScreen) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#FFD24A]"
+                      />
+                    )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close live chat"
+                className="p-2 rounded-lg text-[#B8B4CC] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
+
+          {/* Expandable Player Notification Settings */}
+          {pushPanelOpen && pushSettings && (
+            <div className="p-3 bg-[#090714] border-b border-white/10 shrink-0">
+              <PushNotificationSettingsPanel
+                role="player"
+                enabled={pushSettings.enabled}
+                permission={pushSettings.permission}
+                supported={pushSettings.supported}
+                requiresIosHomeScreen={pushSettings.requiresIosHomeScreen}
+                hasVapidKey={pushSettings.hasVapidKey}
+                busy={pushSettings.busy}
+                feedback={pushSettings.feedback}
+                onEnable={pushSettings.onEnable}
+                onDisable={pushSettings.onDisable}
+                onClose={() => setPushPanelOpen(false)}
+              />
+            </div>
+          )}
+
+          {/* Compact Explicit Opt-In Bar (never auto-requests permission) */}
+          {!pushPanelOpen &&
+            pushSettings &&
+            !pushSettings.enabled &&
+            !pushNudgeDismissed &&
+            messages.length > 0 &&
+            ((pushSettings.supported && pushSettings.hasVapidKey && pushSettings.permission !== 'denied') ||
+              pushSettings.requiresIosHomeScreen) && (
+              <div className="px-3.5 py-2 bg-[#120D24] border-b border-[#FFD24A]/25 flex items-center justify-between gap-2 shrink-0">
+                <p className="text-[11px] text-[#E6E1F7] truncate">
+                  Get instant alerts when MILON replies
+                </p>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={pushSettings.busy}
+                    onClick={() => {
+                      if (pushSettings.requiresIosHomeScreen) {
+                        setPushPanelOpen(true);
+                      } else {
+                        void pushSettings.onEnable();
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#FFD24A] hover:bg-[#FFE07D] text-[#05040A] text-[11px] font-extrabold disabled:opacity-50 cursor-pointer"
+                  >
+                    Enable Notifications
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPushNudgeDismissed(true);
+                      try {
+                        sessionStorage.setItem('milon_player_push_nudge_dismissed', '1');
+                      } catch {
+                        // Ignore storage errors
+                      }
+                    }}
+                    aria-label="Dismiss notification prompt"
+                    className="p-1 rounded text-[#8C8FA3] hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
           {/* Platform Context Banner */}
           {platformContext && (
@@ -620,6 +761,56 @@ export function LiveChatWidget({
               {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             </button>
           </form>
+
+          {/* Bottom Two-Option Navigation Bar (Live Chat & Messenger) */}
+          <nav
+            aria-label="Chat channel options"
+            className="px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:pb-2 bg-[#090713] border-t border-white/10 shrink-0"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={true}
+                onClick={() => {
+                  composerInputRef.current?.focus();
+                  const el = messagesContainerRef.current;
+                  if (el) {
+                    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                  }
+                }}
+                className="relative flex items-center justify-center gap-2 min-h-[44px] px-3 py-2 rounded-xl bg-gradient-to-b from-[#231942] to-[#130E24] border border-[#FFD24A]/55 text-white shadow-[0_4px_18px_rgba(255,210,74,0.16)] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD24A]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 left-1/2 -translate-x-1/2 w-10 h-0.5 rounded-full bg-[#FFD24A]"
+                />
+                <MessageSquare className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-[#FFD24A] shrink-0" />
+                <span className="text-xs sm:text-[13px] font-bold tracking-tight text-white truncate">
+                  Live Chat
+                </span>
+              </button>
+
+              <a
+                href={messengerLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open MILON Facebook Messenger in a new tab"
+                className="group flex items-center justify-center gap-2 min-h-[44px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-[#0084FF]/12 border border-white/10 hover:border-[#38BDF8]/50 text-[#C4C0D8] hover:text-white transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
+              >
+                <SocialBrandIcon
+                  id="facebook-messenger"
+                  className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0"
+                />
+                <span className="text-xs sm:text-[13px] font-semibold tracking-tight truncate">
+                  Messenger
+                </span>
+                <ExternalLink
+                  className="w-3 h-3 text-[#8F8BA6] group-hover:text-[#60A5FA] shrink-0 transition-colors"
+                  aria-hidden="true"
+                />
+              </a>
+            </div>
+          </nav>
 
           {/* Delete Own Message Confirmation Popup */}
           {confirmDeleteMsg && (

@@ -1,0 +1,611 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { getMessaging, getToken, isSupported, onMessage, type MessagePayload } from 'firebase/messaging';
+import { app, auth, db } from '../firebase';
+import {
+  getReadyServiceWorkerRegistration,
+  isIOSDevice,
+  isStandaloneMode,
+} from './pwaService';
+
+export type PushRole = 'admin' | 'player';
+
+export interface PushDeviceRecord {
+  id: string;
+  role: PushRole;
+  ownerId: string;
+  adminEmail: string;
+  playerId: string;
+  token: string;
+  enabled: boolean;
+  platform: string;
+  browser: string;
+  isStandalone: boolean;
+  deviceLabel: string;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export interface PushEnableResult {
+  ok: boolean;
+  permission: NotificationPermission | 'unsupported';
+  token?: string;
+  subscriptionId?: string;
+  error?: string;
+  reason?:
+    | 'UNSUPPORTED'
+    | 'IOS_REQUIRES_HOME_SCREEN'
+    | 'MISSING_VAPID_KEY'
+    | 'PERMISSION_DENIED'
+    | 'DISMISSED'
+    | 'SW_UNAVAILABLE'
+    | 'TOKEN_FAILED';
+}
+
+const PUSH_SUBSCRIPTIONS_COL = 'push_subscriptions';
+const DEVICE_ID_STORAGE_KEY = 'milon_push_device_id';
+const PREF_PREFIX = 'milon_push_pref_';
+
+function makeDeviceId(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `dev${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
+}
+
+export function getOrCreatePushDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9]{8,40}$/.test(existing)) {
+      return existing;
+    }
+    const fresh = makeDeviceId();
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, fresh);
+    return fresh;
+  } catch {
+    return makeDeviceId();
+  }
+}
+
+export function buildPushSubscriptionId(
+  role: PushRole,
+  ownerId: string,
+  deviceId = getOrCreatePushDeviceId(),
+): string {
+  return role === 'admin' ? `adm_${ownerId}_${deviceId}` : `plr_${ownerId}_${deviceId}`;
+}
+
+export function getLocalPushPreference(role: PushRole): 'enabled' | 'disabled' | 'unset' {
+  try {
+    const val = localStorage.getItem(`${PREF_PREFIX}${role}`);
+    if (val === 'enabled' || val === 'disabled') return val;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'unset';
+}
+
+export function setLocalPushPreference(role: PushRole, state: 'enabled' | 'disabled'): void {
+  try {
+    localStorage.setItem(`${PREF_PREFIX}${role}`, state);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getVapidKey(): string {
+  return String(import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+}
+
+export function getBrowserPermissionState(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+export function detectDeviceMetadata(): {
+  platform: string;
+  browser: string;
+  isStandalone: boolean;
+  deviceLabel: string;
+} {
+  if (typeof navigator === 'undefined') {
+    return {
+      platform: 'web',
+      browser: 'Browser',
+      isStandalone: false,
+      deviceLabel: 'Web Browser',
+    };
+  }
+
+  const ua = navigator.userAgent;
+  const standalone = isStandaloneMode();
+
+  let platform = 'Web';
+  if (isIOSDevice()) platform = 'iOS';
+  else if (/Android/i.test(ua)) platform = 'Android';
+  else if (/Windows/i.test(ua)) platform = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) platform = 'macOS';
+  else if (/Linux/i.test(ua)) platform = 'Linux';
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+
+  const modeLabel = standalone ? 'Installed App' : browser;
+  return {
+    platform: platform.toLowerCase(),
+    browser,
+    isStandalone: standalone,
+    deviceLabel: `${platform} · ${modeLabel}`.slice(0, 120),
+  };
+}
+
+export async function checkPushCapability(): Promise<{
+  supported: boolean;
+  requiresIosHomeScreen: boolean;
+  permission: NotificationPermission | 'unsupported';
+  hasVapidKey: boolean;
+}> {
+  const permission = getBrowserPermissionState();
+  const iosNeedsHomeScreen = isIOSDevice() && !isStandaloneMode();
+  const hasVapidKey = Boolean(getVapidKey());
+
+  if (iosNeedsHomeScreen) {
+    return {
+      supported: false,
+      requiresIosHomeScreen: true,
+      permission,
+      hasVapidKey,
+    };
+  }
+
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return {
+      supported: false,
+      requiresIosHomeScreen: false,
+      permission,
+      hasVapidKey,
+    };
+  }
+
+  const fcmSupported = await isSupported().catch(() => false);
+  return {
+    supported: fcmSupported,
+    requiresIosHomeScreen: false,
+    permission,
+    hasVapidKey,
+  };
+}
+
+async function upsertSubscriptionDoc(params: {
+  subscriptionId: string;
+  role: PushRole;
+  ownerId: string;
+  adminEmail: string;
+  playerId: string;
+  token: string;
+  enabled: boolean;
+}): Promise<void> {
+  const meta = detectDeviceMetadata();
+  const ref = doc(db, PUSH_SUBSCRIPTIONS_COL, params.subscriptionId);
+  const existing = await getDoc(ref);
+
+  if (existing.exists()) {
+    await updateDoc(ref, {
+      token: params.token,
+      enabled: params.enabled,
+      platform: meta.platform,
+      browser: meta.browser,
+      isStandalone: meta.isStandalone,
+      deviceLabel: meta.deviceLabel,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(ref, {
+      id: params.subscriptionId,
+      role: params.role,
+      ownerId: params.ownerId,
+      adminEmail: params.adminEmail,
+      playerId: params.playerId,
+      token: params.token,
+      enabled: params.enabled,
+      platform: meta.platform,
+      browser: meta.browser,
+      isStandalone: meta.isStandalone,
+      deviceLabel: meta.deviceLabel,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export async function enablePushNotifications(params: {
+  role: PushRole;
+  playerId?: string;
+  adminUid?: string;
+  adminEmail?: string;
+}): Promise<PushEnableResult> {
+  const capability = await checkPushCapability();
+  if (capability.requiresIosHomeScreen) {
+    return {
+      ok: false,
+      permission: capability.permission,
+      reason: 'IOS_REQUIRES_HOME_SCREEN',
+      error:
+        'On iPhone or iPad, tap Share → Add to Home Screen first, then open MILON Hub from your Home Screen to enable notifications.',
+    };
+  }
+
+  if (!capability.supported) {
+    return {
+      ok: false,
+      permission: capability.permission,
+      reason: 'UNSUPPORTED',
+      error: 'Push notifications are not supported in this browser or context.',
+    };
+  }
+
+  const vapidKey = getVapidKey();
+  if (!vapidKey) {
+    return {
+      ok: false,
+      permission: capability.permission,
+      reason: 'MISSING_VAPID_KEY',
+      error:
+        'Missing VITE_FIREBASE_VAPID_KEY. Add your Firebase Web Push Certificate key to enable browser push registration.',
+    };
+  }
+
+  const permission = await Notification.requestPermission();
+  if (permission === 'denied') {
+    return {
+      ok: false,
+      permission: 'denied',
+      reason: 'PERMISSION_DENIED',
+      error: 'Notification permission was denied in your browser.',
+    };
+  }
+  if (permission !== 'granted') {
+    return {
+      ok: false,
+      permission,
+      reason: 'DISMISSED',
+      error: 'Notification permission prompt was dismissed.',
+    };
+  }
+
+  const swReg = await getReadyServiceWorkerRegistration();
+  if (!swReg) {
+    return {
+      ok: false,
+      permission,
+      reason: 'SW_UNAVAILABLE',
+      error: 'Service worker is not ready yet. Reload the page and try again.',
+    };
+  }
+
+  try {
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+    if (!token || token.length < 20) {
+      return {
+        ok: false,
+        permission,
+        reason: 'TOKEN_FAILED',
+        error: 'Could not obtain a push notification token from Firebase Cloud Messaging.',
+      };
+    }
+
+    const ownerId =
+      params.role === 'admin' ? params.adminUid || '' : params.playerId || '';
+    if (!ownerId) {
+      return {
+        ok: false,
+        permission,
+        reason: 'TOKEN_FAILED',
+        error: 'Missing user session identifier for push registration.',
+      };
+    }
+
+    const subscriptionId = buildPushSubscriptionId(params.role, ownerId);
+    await upsertSubscriptionDoc({
+      subscriptionId,
+      role: params.role,
+      ownerId,
+      adminEmail: params.role === 'admin' ? (params.adminEmail || '').toLowerCase() : '',
+      playerId: params.role === 'player' ? ownerId : '',
+      token,
+      enabled: true,
+    });
+    setLocalPushPreference(params.role, 'enabled');
+
+    return {
+      ok: true,
+      permission,
+      token,
+      subscriptionId,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      permission,
+      reason: 'TOKEN_FAILED',
+      error: err instanceof Error ? err.message : 'Failed to register device for push alerts.',
+    };
+  }
+}
+
+export async function syncPushTokenIfGranted(params: {
+  role: PushRole;
+  playerId?: string;
+  adminUid?: string;
+  adminEmail?: string;
+}): Promise<{ enabled: boolean; subscriptionId?: string }> {
+  if (getLocalPushPreference(params.role) === 'disabled') {
+    return { enabled: false };
+  }
+  if (getBrowserPermissionState() !== 'granted') {
+    return { enabled: false };
+  }
+  const vapidKey = getVapidKey();
+  if (!vapidKey) return { enabled: false };
+
+  const capability = await checkPushCapability();
+  if (!capability.supported) return { enabled: false };
+
+  const ownerId = params.role === 'admin' ? params.adminUid || '' : params.playerId || '';
+  if (!ownerId) return { enabled: false };
+
+  const subscriptionId = buildPushSubscriptionId(params.role, ownerId);
+  try {
+    const existing = await getDoc(doc(db, PUSH_SUBSCRIPTIONS_COL, subscriptionId));
+    if (existing.exists() && existing.data()?.enabled === false) {
+      setLocalPushPreference(params.role, 'disabled');
+      return { enabled: false, subscriptionId };
+    }
+
+    const swReg = await getReadyServiceWorkerRegistration();
+    if (!swReg) return { enabled: false };
+
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+    if (!token || token.length < 20) return { enabled: false };
+
+    const storedToken = existing.exists() ? String(existing.data()?.token || '') : '';
+    if (!existing.exists() || storedToken !== token) {
+      await upsertSubscriptionDoc({
+        subscriptionId,
+        role: params.role,
+        ownerId,
+        adminEmail: params.role === 'admin' ? (params.adminEmail || '').toLowerCase() : '',
+        playerId: params.role === 'player' ? ownerId : '',
+        token,
+        enabled: true,
+      });
+    }
+    setLocalPushPreference(params.role, 'enabled');
+    return { enabled: true, subscriptionId };
+  } catch {
+    return { enabled: false };
+  }
+}
+
+export async function disablePushNotifications(params: {
+  role: PushRole;
+  playerId?: string;
+  adminUid?: string;
+}): Promise<void> {
+  setLocalPushPreference(params.role, 'disabled');
+  const ownerId = params.role === 'admin' ? params.adminUid || '' : params.playerId || '';
+  if (!ownerId) return;
+
+  const subscriptionId = buildPushSubscriptionId(params.role, ownerId);
+  try {
+    const ref = doc(db, PUSH_SUBSCRIPTIONS_COL, subscriptionId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        enabled: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal if offline
+  }
+}
+
+function toDate(val: unknown): Date | null {
+  if (val instanceof Timestamp) return val.toDate();
+  if (val instanceof Date) return val;
+  return null;
+}
+
+export function subscribeAdminPushDevices(
+  adminUid: string,
+  onData: (devices: PushDeviceRecord[]) => void,
+): () => void {
+  const q = query(
+    collection(db, PUSH_SUBSCRIPTIONS_COL),
+    where('role', '==', 'admin'),
+    where('ownerId', '==', adminUid),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const devices: PushDeviceRecord[] = snap.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          role: 'admin',
+          ownerId: String(raw.ownerId || ''),
+          adminEmail: String(raw.adminEmail || ''),
+          playerId: String(raw.playerId || ''),
+          token: String(raw.token || ''),
+          enabled: Boolean(raw.enabled),
+          platform: String(raw.platform || 'web'),
+          browser: String(raw.browser || 'Browser'),
+          isStandalone: Boolean(raw.isStandalone),
+          deviceLabel: String(raw.deviceLabel || 'Web Device'),
+          createdAt: toDate(raw.createdAt),
+          updatedAt: toDate(raw.updatedAt),
+        };
+      });
+      onData(
+        devices.sort(
+          (a, b) => (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0),
+        ),
+      );
+    },
+    () => {
+      onData([]);
+    },
+  );
+}
+
+export async function removeAdminPushDevice(subscriptionId: string): Promise<void> {
+  await deleteDoc(doc(db, PUSH_SUBSCRIPTIONS_COL, subscriptionId));
+}
+
+export function subscribeForegroundPushMessages(params: {
+  role: PushRole;
+  shouldSuppressNotification: (data: Record<string, string>) => boolean;
+}): () => void {
+  let unsubFcm: (() => void) | null = null;
+  let active = true;
+
+  isSupported()
+    .then((supported) => {
+      if (!active || !supported) return;
+      const messaging = getMessaging(app);
+      unsubFcm = onMessage(messaging, async (payload: MessagePayload) => {
+        if (getBrowserPermissionState() !== 'granted') return;
+        if (getLocalPushPreference(params.role) === 'disabled') return;
+
+        const data = (payload.data || {}) as Record<string, string>;
+        if (data.role && data.role !== params.role) return;
+        if (params.shouldSuppressNotification(data)) return;
+
+        const swReg = await getReadyServiceWorkerRegistration();
+        if (!swReg) return;
+
+        const title =
+          data.title ||
+          payload.notification?.title ||
+          (params.role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub');
+        const body =
+          data.body ||
+          payload.notification?.body ||
+          'You have a new Live Chat message.';
+        const tag = data.tag || (data.messageId ? `milon-msg-${data.messageId}` : undefined);
+
+        await swReg.showNotification(title, {
+          body,
+          icon: data.icon || '/pwa-192x192.png',
+          badge: data.badge || '/pwa-192x192.png',
+          tag,
+          data: {
+            url: data.url || (params.role === 'admin' ? '/admin' : '/?openChat=1'),
+            role: params.role,
+            playerId: data.playerId || '',
+            messageId: data.messageId || '',
+          },
+        });
+      });
+    })
+    .catch(() => {});
+
+  return () => {
+    active = false;
+    unsubFcm?.();
+  };
+}
+
+export async function triggerAdminPushForPlayerMessage(
+  playerId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    await fetch('/api/push/notify-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId, messageId }),
+    });
+  } catch {
+    // Non-fatal: Firestore chat message is already saved
+  }
+}
+
+export async function triggerPlayerPushForAdminReply(
+  playerId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return;
+    const idToken = await user.getIdToken();
+    await fetch('/api/push/notify-player', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ playerId, messageId }),
+    });
+  } catch {
+    // Non-fatal: Firestore reply is already saved
+  }
+}
+
+export interface PushServerStatusResponse {
+  configured: boolean;
+  mode: string;
+  credentialsPresent?: boolean;
+  firestoreReachable?: boolean;
+  vapidConfigured?: boolean;
+  saProjectMatches?: boolean | null;
+  diagnosticCode?: string;
+  diagnosticDetail?: string;
+}
+
+export async function fetchPushServerStatus(): Promise<PushServerStatusResponse | null> {
+  try {
+    const res = await fetch('/api/push/status', { cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as PushServerStatusResponse;
+  } catch {
+    return null;
+  }
+}

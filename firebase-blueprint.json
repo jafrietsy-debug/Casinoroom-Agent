@@ -494,6 +494,118 @@
         }
       },
       "required": ["id", "text", "sortOrder", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Device-level Firebase Cloud Messaging push notification registration for an Admin or Player.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "player"]
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 512
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "browser": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "isStandalone": {
+          "type": "boolean"
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "ownerId",
+        "adminEmail",
+        "playerId",
+        "token",
+        "enabled",
+        "platform",
+        "browser",
+        "isStandalone",
+        "deviceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PushReceipt": {
+      "title": "PushReceipt",
+      "description": "Server-only idempotency receipt preventing duplicate push notifications for a message.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "player"]
+        },
+        "playerId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "messageId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sentCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "role", "playerId", "messageId", "sentCount", "createdAt"]
     }
   },
   "firestore": {
@@ -528,6 +640,14 @@
     "/welcome_messages/{welcomeId}": {
       "schema": { "$ref": "#/entities/WelcomeMessage" },
       "description": "Configurable welcome quick-messages displayed to new players in Live Chat."
+    },
+    "/push_subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Multi-device FCM push notification tokens for authorized admins and anonymous players."
+    },
+    "/push_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PushReceipt" },
+      "description": "Server-only push notification dispatch receipts for duplicate prevention."
     }
   }
 }

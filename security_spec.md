@@ -7,6 +7,7 @@
 4. **Master Gate & Atomicity**: Messages in `/conversations/{playerId}/messages/{messageId}` require the parent `/conversations/{playerId}` document to exist (or be created atomically in the same batch). Attachment chunks require the parent `/chat_attachments/{attachmentId}` document to exist (or be created atomically in the same batch).
 5. **Bounded Payloads & Allowed File Types**: All strings, IDs, URLs, and attachment chunks have strict length limits and regex/enum constraints to prevent resource exhaustion and disallowed file uploads.
 6. **Temporal Integrity & Immutability**: `createdAt`, `updatedAt`, and `lastSeen` must equal `request.time`. `playerId`, `createdAt`, `email`, and `createdByEmail` are immutable after creation.
+7. **Push Token Isolation & Ownership**: Admin FCM subscriptions in `/push_subscriptions/{subscriptionId}` can only be created, listed, read, updated, or deleted by the signed-in, verified Admin owning that `uid` with `manageChat` permission. Players can never list `/push_subscriptions` or touch admin tokens, and can only manage subscriptions bound to their own unguessable `playerId` token. Server deduplication locks in `/push_receipts/{receiptId}` deny all client reads/writes.
 
 ## 2. The Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Platform Creation**: Anonymous user attempts `create` on `/platforms/hacked_game`.
@@ -31,3 +32,7 @@
 20. **Admin Editing Player Message**: Chat admin attempts to edit the text of a message sent by `sender == 'player'`.
 21. **Unauthorized Welcome Messages Modification**: Anonymous player or admin without `manageChat` attempts `create`, `update`, or `delete` on `/welcome_messages/{welcomeId}`.
 22. **Player Name Update Field Injection**: Anonymous player attempts to alter `playerId`, `isDeleted`, `isPinned`, or `unreadByPlayer` while updating `displayName`.
+23. **Player Spoofing Admin Push Token**: Anonymous player attempts `create` on `/push_subscriptions/adm_fake_dev12345678` with `role: 'admin'`.
+24. **Cross-User Push Token Enumeration**: Anonymous player or non-owner admin attempts `list` on `/push_subscriptions` without matching `ownerId == request.auth.uid`.
+25. **Client Tampering Push Receipts**: Any client attempts `read` or `write` on `/push_receipts/{receiptId}`.
+
