@@ -43,37 +43,78 @@ export function isValidPlayerId(value: string | null | undefined): boolean {
   return Boolean(value && PLAYER_ID_REGEX.test(value));
 }
 
-export function getOrCreatePlayerId(): string {
+let inMemoryPlayerId: string | null = null;
+
+export function getExistingPlayerId(): string | null {
   try {
-    const fromStorage = localStorage.getItem(PLAYER_ID_KEY);
-    if (fromStorage && PLAYER_ID_REGEX.test(fromStorage)) {
-      writeCookie(PLAYER_COOKIE_NAME, fromStorage);
-      return fromStorage;
+    if (inMemoryPlayerId && PLAYER_ID_REGEX.test(inMemoryPlayerId)) {
+      return inMemoryPlayerId;
     }
 
-    const fromCookie = readCookie(PLAYER_COOKIE_NAME);
-    if (fromCookie && PLAYER_ID_REGEX.test(fromCookie)) {
-      localStorage.setItem(PLAYER_ID_KEY, fromCookie);
-      return fromCookie;
+    if (typeof localStorage !== 'undefined') {
+      const fromStorage = localStorage.getItem(PLAYER_ID_KEY);
+      if (fromStorage && PLAYER_ID_REGEX.test(fromStorage)) {
+        inMemoryPlayerId = fromStorage;
+        writeCookie(PLAYER_COOKIE_NAME, fromStorage);
+        return fromStorage;
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      const fromCookie = readCookie(PLAYER_COOKIE_NAME);
+      if (fromCookie && PLAYER_ID_REGEX.test(fromCookie)) {
+        inMemoryPlayerId = fromCookie;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(PLAYER_ID_KEY, fromCookie);
+        }
+        return fromCookie;
+      }
     }
 
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const deepLinked = params.get('playerId');
-      if (deepLinked && PLAYER_ID_REGEX.test(deepLinked) && !window.location.pathname.startsWith('/admin')) {
-        localStorage.setItem(PLAYER_ID_KEY, deepLinked);
+      if (
+        deepLinked &&
+        PLAYER_ID_REGEX.test(deepLinked) &&
+        !window.location.pathname.startsWith('/admin')
+      ) {
+        inMemoryPlayerId = deepLinked;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(PLAYER_ID_KEY, deepLinked);
+        }
         writeCookie(PLAYER_COOKIE_NAME, deepLinked);
         return deepLinked;
       }
     }
-
-    const freshId = `milon_${generateSecureToken(24)}`;
-    localStorage.setItem(PLAYER_ID_KEY, freshId);
-    writeCookie(PLAYER_COOKIE_NAME, freshId);
-    return freshId;
   } catch {
-    return `milon_${generateSecureToken(24)}`;
+    if (inMemoryPlayerId && PLAYER_ID_REGEX.test(inMemoryPlayerId)) {
+      return inMemoryPlayerId;
+    }
   }
+
+  return null;
+}
+
+export function getOrCreatePlayerId(): string {
+  const existing = getExistingPlayerId();
+  if (existing) {
+    return existing;
+  }
+
+  const freshId = `milon_${generateSecureToken(24)}`;
+  inMemoryPlayerId = freshId;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PLAYER_ID_KEY, freshId);
+    }
+    if (typeof document !== 'undefined') {
+      writeCookie(PLAYER_COOKIE_NAME, freshId);
+    }
+  } catch {
+    // Fallback to in-memory player ID when storage is restricted
+  }
+  return freshId;
 }
 
 export function getPlayerDisplayName(playerId: string): string {

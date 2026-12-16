@@ -26,6 +26,7 @@ import {
   isIOSDevice,
   isStandaloneMode,
 } from './pwaService';
+import { playNotificationSound } from './notificationSoundService';
 
 export type PushRole = 'admin' | 'player';
 
@@ -581,14 +582,26 @@ export function subscribeForegroundPushMessages(params: {
     fallbackBody?: string,
   ) => {
     if (!active) return;
-    if (getBrowserPermissionState() !== 'granted') return;
-    if (getLocalPushPreference(params.role) === 'disabled') return;
     if (data.role && data.role !== params.role) return;
-    if (params.shouldSuppressNotification(data)) return;
 
     const tag =
       data.tag ||
       (data.messageId ? `milon-msg-${data.messageId}` : `milon-fg-${Date.now()}`);
+    const eventKey = data.messageId ? `msg:${data.messageId}` : `push:${tag}`;
+    const scopeKey =
+      params.role === 'admin' && data.playerId ? `adm_chat:${data.playerId}` : undefined;
+
+    void playNotificationSound({
+      role: params.role,
+      eventKey,
+      scopeKey,
+      scopeCooldownMs: 3500,
+    });
+
+    if (getBrowserPermissionState() !== 'granted') return;
+    if (getLocalPushPreference(params.role) === 'disabled') return;
+    if (params.shouldSuppressNotification(data)) return;
+
     const now = Date.now();
     const prevAt = recentTags.get(tag);
     if (prevAt && now - prevAt < 10_000) return;
@@ -635,7 +648,23 @@ export function subscribeForegroundPushMessages(params: {
 
   const onSwMessage = (event: MessageEvent) => {
     const msg = event.data;
-    if (!msg || msg.type !== 'MILON_FOREGROUND_PUSH' || !msg.data) return;
+    if (!msg) return;
+    if (msg.type === 'MILON_PLAY_SOUND') {
+      if (msg.role && msg.role !== params.role) return;
+      const evKey = typeof msg.eventKey === 'string' && msg.eventKey ? msg.eventKey : `sw:${Date.now()}`;
+      const scKey =
+        params.role === 'admin' && typeof msg.playerId === 'string' && msg.playerId
+          ? `adm_chat:${msg.playerId}`
+          : undefined;
+      void playNotificationSound({
+        role: params.role,
+        eventKey: evKey,
+        scopeKey: scKey,
+        scopeCooldownMs: 3500,
+      });
+      return;
+    }
+    if (msg.type !== 'MILON_FOREGROUND_PUSH' || !msg.data) return;
     void handleIncoming(msg.data as Record<string, string>);
   };
 

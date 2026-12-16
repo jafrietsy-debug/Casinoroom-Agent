@@ -98,4 +98,95 @@ export interface AdminSession {
   };
 }
 
+export type InstallPlatform = 'android' | 'ios' | 'windows' | 'mac' | 'other';
+export type InstallEligibilityRule = 'first_time_installed_pwa' | 'first_time_any';
+
+export interface HubPublicConfig {
+  id: 'public_config';
+  playerInstallPopupEnabled: boolean;
+  adminInstallPopupEnabled: boolean;
+  installBonusEnabled: boolean;
+  installBonusPercentage: number;
+  installBonusEligibilityRule: InstallEligibilityRule;
+  installBonusTerms: string;
+  installBonusWageringTerms: string;
+  standardCashoutTimeText: string;
+  bonusCashoutTimeText: string;
+  updatedByEmail: string;
+  updatedAt: Date | null;
+}
+
+export interface InstallStatsRecord {
+  id: 'install_stats';
+  totalPlayerInstalls: number;
+  totalAdminInstalls: number;
+  androidCount: number;
+  iosCount: number;
+  windowsCount: number;
+  macCount: number;
+  otherCount: number;
+  updatedAt: Date | null;
+}
+
+export interface InstallEventRecord {
+  id: string;
+  role: 'player' | 'admin';
+  platform: InstallPlatform;
+  browser: string;
+  isStandalone: boolean;
+  playerId: string;
+  deviceLabel: string;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export type BonusClaimStatus = 'claimed' | 'credited' | 'revoked';
+
+export interface BonusClaimRecord {
+  id: string;
+  playerId: string;
+  displayName: string;
+  bonusPercentage: number;
+  bonusTitle: string;
+  status: BonusClaimStatus;
+  eligibilityRule: InstallEligibilityRule;
+  deviceId: string;
+  platform: InstallPlatform;
+  browser: string;
+  isStandalone: boolean;
+  termsSnapshot: string;
+  wageringSnapshot: string;
+  adminNote: string;
+  claimedAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export type CashoutStatus = 'pending' | 'processing' | 'approved' | 'rejected' | 'completed';
+
+export interface CashoutHistoryEntry {
+  status: CashoutStatus;
+  note: string;
+  timestamp: string;
+  updatedBy: string;
+}
+
+export interface CashoutRequestRecord {
+  id: string;
+  playerId: string;
+  displayName: string;
+  amount: number;
+  platformName: string;
+  payoutMethod: string;
+  accountHandle: string;
+  status: CashoutStatus;
+  isPaid: boolean;
+  qualifiesForFastBonusCashout: boolean;
+  estimatedProcessingText: string;
+  adminNote: string;
+  statusHistory: CashoutHistoryEntry[];
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
 export { CENTRAL_PLATFORM_CONFIG as INITIAL_PLATFORMS } from './config/platforms';
+

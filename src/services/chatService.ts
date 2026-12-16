@@ -144,9 +144,6 @@ export async function updatePlayerPresence(playerId: string, isOnline: boolean):
   try {
     const snap = await getDoc(convRef);
     if (!snap.exists()) {
-      if (isOnline) {
-        await ensurePlayerConversation(playerId);
-      }
       return;
     }
     await updateDoc(convRef, {

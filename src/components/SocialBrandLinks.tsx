@@ -86,7 +86,7 @@ export function SocialBrandIcon({ id, className = 'w-4 h-4' }: { id: SocialLinkI
  * Compact header social bar for desktop screens:
  * Keeps "Follow MILON" (profiles) and "Contact MILON" (direct messages) visually and semantically separated.
  */
-export function HeaderSocialBar() {
+export function HeaderSocialBar({ onContactClick }: { onContactClick?: (linkId: string) => void }) {
   return (
     <div className="hidden lg:flex items-center gap-2.5 xl:gap-3 shrink-0">
       <div
@@ -126,6 +126,7 @@ export function HeaderSocialBar() {
             href={link.href}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => onContactClick?.(link.id)}
             aria-label={link.ariaLabel}
             title={link.label}
             className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 hover:border-[#F472B6]/60 transition-all shrink-0"
@@ -142,7 +143,11 @@ export function HeaderSocialBar() {
  * Mobile navigation drawer social sections:
  * Separates Follow MILON and Contact MILON cleanly inside the mobile menu.
  */
-export function MobileDrawerSocialSection() {
+export function MobileDrawerSocialSection({
+  onContactClick,
+}: {
+  onContactClick?: (linkId: string) => void;
+}) {
   return (
     <div className="pt-3 mt-2 border-t border-white/10 grid grid-cols-1 gap-3">
       <div className="space-y-1.5">
@@ -177,6 +182,7 @@ export function MobileDrawerSocialSection() {
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => onContactClick?.(link.id)}
               aria-label={link.ariaLabel}
               className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[#EC4899]/[0.07] border border-[#EC4899]/25 hover:border-[#F472B6]/60 text-xs font-bold text-white transition-colors"
             >
@@ -193,7 +199,11 @@ export function MobileDrawerSocialSection() {
 /**
  * Homepage separated cards for Follow MILON (social profiles) and Contact MILON (direct messages).
  */
-export function HomepageSocialSection() {
+export function HomepageSocialSection({
+  onContactClick,
+}: {
+  onContactClick?: (linkId: string) => void;
+}) {
   return (
     <section
       aria-label="Follow and Contact MILON"
@@ -263,6 +273,7 @@ export function HomepageSocialSection() {
                 href={link.href}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => onContactClick?.(link.id)}
                 aria-label={link.ariaLabel}
                 className="group flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#07060D] border border-[#EC4899]/25 hover:border-[#F472B6]/70 transition-all hover:-translate-y-0.5"
               >
@@ -290,7 +301,11 @@ export function HomepageSocialSection() {
 /**
  * Footer separated strip keeping Follow MILON and Contact MILON in distinct groups.
  */
-export function FooterSocialSection() {
+export function FooterSocialSection({
+  onContactClick,
+}: {
+  onContactClick?: (linkId: string) => void;
+}) {
   return (
     <div className="mt-8 pt-6 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-6">
       <div className="space-y-2.5">
@@ -326,6 +341,7 @@ export function FooterSocialSection() {
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => onContactClick?.(link.id)}
               aria-label={link.ariaLabel}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#EC4899]/[0.06] border border-[#EC4899]/25 hover:border-[#F472B6]/70 text-xs font-semibold text-white hover:text-[#F472B6] transition-colors"
             >

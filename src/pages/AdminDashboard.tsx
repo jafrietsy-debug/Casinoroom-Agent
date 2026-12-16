@@ -31,6 +31,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Settings,
   Shield,
   ShieldAlert,
   Trash2,
@@ -38,6 +39,8 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
@@ -46,8 +49,13 @@ import {
   AdminPermissions,
   AdminSession,
   AdminStatus,
+  BonusClaimRecord,
+  CashoutRequestRecord,
   ChatMessageRecord,
   ConversationRecord,
+  HubPublicConfig,
+  InstallEventRecord,
+  InstallStatsRecord,
   PlatformAccent,
   PlatformAvailability,
   PlatformItem,
@@ -115,6 +123,21 @@ import { MessageBubble } from '../components/MessageBubble';
 import { PinnedMessagesBar } from '../components/PinnedMessagesBar';
 import { PushNotificationSettingsPanel } from '../components/PushNotificationBanner';
 import { PlatformCrest } from '../components/BrandAssets';
+import { AdminInstallPopup } from '../components/InstallPopups';
+import { AdminSettingsTab } from '../components/AdminSettingsTab';
+import {
+  DEFAULT_HUB_PUBLIC_CONFIG,
+  EMPTY_INSTALL_STATS,
+  subscribeAllBonusClaims,
+  subscribeAllCashoutRequests,
+  subscribeHubPublicConfig,
+  subscribeInstallEvents,
+  subscribeInstallStats,
+} from '../services/hubFeaturesService';
+import {
+  playNotificationSound,
+  useNotificationSoundState,
+} from '../services/notificationSoundService';
 
 interface AdminDashboardProps {
   platforms: PlatformItem[];
@@ -124,7 +147,7 @@ interface AdminDashboardProps {
   onRedirectHome: () => void;
 }
 
-type AdminTab = 'chat' | 'platforms' | 'admins';
+type AdminTab = 'chat' | 'platforms' | 'admins' | 'settings';
 type ConvFilter = 'all' | 'online' | 'offline' | 'unread' | 'trash';
 
 function formatRelativeOrTime(date: Date | null): string {
@@ -181,6 +204,10 @@ export function AdminDashboard({
   const [sendingReply, setSendingReply] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatActionId, setChatActionId] = useState<string | null>(null);
+  const [confirmMoveToTrashTargets, setConfirmMoveToTrashTargets] = useState<
+    ConversationRecord[]
+  >([]);
+  const [movingToTrash, setMovingToTrash] = useState(false);
   const [confirmPermanentDeleteTargets, setConfirmPermanentDeleteTargets] = useState<
     ConversationRecord[]
   >([]);
@@ -238,6 +265,13 @@ export function AdminDashboard({
   const [serverPushDiagnostic, setServerPushDiagnostic] = useState<string | null>(null);
   const [testingAdminPush, setTestingAdminPush] = useState(false);
 
+  // Hub Settings, Installs, Bonus & Cashout Management state
+  const [hubConfig, setHubConfig] = useState<HubPublicConfig>(DEFAULT_HUB_PUBLIC_CONFIG);
+  const [installStats, setInstallStats] = useState<InstallStatsRecord>(EMPTY_INSTALL_STATS);
+  const [installEvents, setInstallEvents] = useState<InstallEventRecord[]>([]);
+  const [bonusClaims, setBonusClaims] = useState<BonusClaimRecord[]>([]);
+  const [cashoutRequests, setCashoutRequests] = useState<CashoutRequestRecord[]>([]);
+
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const prevSelectedPlayerRef = useRef<string | null>(null);
@@ -250,6 +284,21 @@ export function AdminDashboard({
   activeTabRef.current = activeTab;
   const selectedPlayerIdRef = useRef(selectedPlayerId);
   selectedPlayerIdRef.current = selectedPlayerId;
+  const convBaselineInitRef = useRef(false);
+  const convBaselineRef = useRef<
+    Map<string, { unread: number; lastAt: number; lastSender: string }>
+  >(new Map());
+  const bonusClaimsInitRef = useRef(false);
+  const knownBonusClaimIdsRef = useRef<Set<string>>(new Set());
+  const cashoutsInitRef = useRef(false);
+  const knownCashoutIdsRef = useRef<Set<string>>(new Set());
+
+  const {
+    soundEnabled: adminSoundEnabled,
+    soundBlockedByAutoplay: adminSoundBlocked,
+    toggleSound: toggleAdminSound,
+    testSound: testAdminSound,
+  } = useNotificationSoundState('admin');
 
   const canManageChat = Boolean(adminSession?.permissions.manageChat);
   const canManagePlatforms = Boolean(adminSession?.permissions.managePlatforms);
@@ -290,6 +339,12 @@ export function AdminDashboard({
       setActiveTab((prev) => {
         if (prev === 'chat' && session.permissions.manageChat) return 'chat';
         if (prev === 'platforms' && session.permissions.managePlatforms) return 'platforms';
+        if (
+          prev === 'settings' &&
+          (session.permissions.manageChat || session.permissions.managePlatforms)
+        ) {
+          return 'settings';
+        }
         if (prev === 'admins' && session.role === 'owner' && session.permissions.manageAdmins) {
           return 'admins';
         }
@@ -312,6 +367,8 @@ export function AdminDashboard({
     if (!canManageChat) {
       setConversations([]);
       setSelectedPlayerId(null);
+      convBaselineInitRef.current = false;
+      convBaselineRef.current.clear();
       return;
     }
     if (user?.uid) {
@@ -321,6 +378,47 @@ export function AdminDashboard({
     const unsub = subscribeAllConversations(
       (list) => {
         setConversations(list);
+
+        if (!convBaselineInitRef.current) {
+          convBaselineInitRef.current = true;
+          const nextMap = new Map<string, { unread: number; lastAt: number; lastSender: string }>();
+          for (const c of list) {
+            nextMap.set(c.playerId, {
+              unread: c.unreadByAdmin,
+              lastAt: c.lastMessageAt?.getTime() || 0,
+              lastSender: c.lastMessageSender,
+            });
+          }
+          convBaselineRef.current = nextMap;
+          return;
+        }
+
+        const prevMap = convBaselineRef.current;
+        const nextMap = new Map<string, { unread: number; lastAt: number; lastSender: string }>();
+        for (const c of list) {
+          const lastAt = c.lastMessageAt?.getTime() || 0;
+          nextMap.set(c.playerId, {
+            unread: c.unreadByAdmin,
+            lastAt,
+            lastSender: c.lastMessageSender,
+          });
+
+          if (c.isDeleted || c.lastMessageSender !== 'player') continue;
+          const prev = prevMap.get(c.playerId);
+          const isNewPlayerMsg =
+            !prev ||
+            c.unreadByAdmin > prev.unread ||
+            (lastAt > prev.lastAt && c.lastMessagePreview !== 'Connected to MILON Support');
+          if (isNewPlayerMsg) {
+            void playNotificationSound({
+              role: 'admin',
+              eventKey: `conv:${c.playerId}:${lastAt}:${c.unreadByAdmin}`,
+              scopeKey: `adm_chat:${c.playerId}`,
+              scopeCooldownMs: 3500,
+            });
+          }
+        }
+        convBaselineRef.current = nextMap;
       },
       (err) => {
         setChatError(err.message);
@@ -366,6 +464,73 @@ export function AdminDashboard({
       (err) => setAdminMgmtError(err.message),
     );
   }, [isOwner]);
+
+  // 4b. Subscribe to Hub Config, Install Telemetry, Bonus Claims & Cashout Requests (authenticated admin only)
+  useEffect(() => {
+    if (!adminSession || (!canManageChat && !canManagePlatforms)) {
+      setInstallStats(EMPTY_INSTALL_STATS);
+      setInstallEvents([]);
+      return;
+    }
+    const unsubConfig = subscribeHubPublicConfig(setHubConfig);
+    const unsubStats = subscribeInstallStats(setInstallStats);
+    const unsubEvents = subscribeInstallEvents(setInstallEvents);
+    return () => {
+      unsubConfig();
+      unsubStats();
+      unsubEvents();
+    };
+  }, [adminSession, canManageChat, canManagePlatforms]);
+
+  useEffect(() => {
+    if (!adminSession || !canManageChat) {
+      setBonusClaims([]);
+      setCashoutRequests([]);
+      bonusClaimsInitRef.current = false;
+      knownBonusClaimIdsRef.current.clear();
+      cashoutsInitRef.current = false;
+      knownCashoutIdsRef.current.clear();
+      return;
+    }
+    const unsubClaims = subscribeAllBonusClaims((claims) => {
+      setBonusClaims(claims);
+      if (!bonusClaimsInitRef.current) {
+        bonusClaimsInitRef.current = true;
+        knownBonusClaimIdsRef.current = new Set(claims.map((c) => c.id));
+        return;
+      }
+      for (const claim of claims) {
+        if (!knownBonusClaimIdsRef.current.has(claim.id)) {
+          knownBonusClaimIdsRef.current.add(claim.id);
+          void playNotificationSound({
+            role: 'admin',
+            eventKey: `bonus:${claim.id}`,
+          });
+        }
+      }
+    });
+    const unsubCashouts = subscribeAllCashoutRequests((requests) => {
+      setCashoutRequests(requests);
+      if (!cashoutsInitRef.current) {
+        cashoutsInitRef.current = true;
+        knownCashoutIdsRef.current = new Set(requests.map((r) => r.id));
+        return;
+      }
+      for (const req of requests) {
+        if (!knownCashoutIdsRef.current.has(req.id)) {
+          knownCashoutIdsRef.current.add(req.id);
+          void playNotificationSound({
+            role: 'admin',
+            eventKey: `cashout:${req.id}`,
+          });
+        }
+      }
+    });
+    return () => {
+      unsubClaims();
+      unsubCashouts();
+    };
+  }, [adminSession, canManageChat]);
 
   // 5. Open specific player thread when launched from an Admin push notification (?playerId=... or SW message)
   useEffect(() => {
@@ -700,14 +865,14 @@ export function AdminDashboard({
 
   const currentSelectionIds = convFilter === 'trash' ? selectedTrashIds : selectedActiveIds;
 
-  const allVisibleSelected = useMemo(
-    () => isAllVisibleSelected(currentSelectionIds, visibleConversationIds),
-    [currentSelectionIds, visibleConversationIds],
+  const allFilteredSelected = useMemo(
+    () => isAllVisibleSelected(currentSelectionIds, allFilteredIds),
+    [currentSelectionIds, allFilteredIds],
   );
 
-  const someVisibleSelected = useMemo(
-    () => isSomeVisibleSelected(currentSelectionIds, visibleConversationIds),
-    [currentSelectionIds, visibleConversationIds],
+  const someFilteredSelected = useMemo(
+    () => isSomeVisibleSelected(currentSelectionIds, allFilteredIds),
+    [currentSelectionIds, allFilteredIds],
   );
 
   useEffect(() => {
@@ -729,12 +894,12 @@ export function AdminDashboard({
 
   useEffect(() => {
     if (activeSelectAllRef.current) {
-      activeSelectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
+      activeSelectAllRef.current.indeterminate = someFilteredSelected && !allFilteredSelected;
     }
     if (trashSelectAllRef.current) {
-      trashSelectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
+      trashSelectAllRef.current.indeterminate = someFilteredSelected && !allFilteredSelected;
     }
-  }, [someVisibleSelected, allVisibleSelected, convFilter]);
+  }, [someFilteredSelected, allFilteredSelected, convFilter]);
 
   useEffect(() => {
     if (!chatSuccessNotice) return;
@@ -750,20 +915,11 @@ export function AdminDashboard({
     }
   };
 
-  const handleToggleSelectAllVisible = () => {
+  const handleToggleSelectAllMatching = () => {
     if (convFilter === 'trash') {
-      setSelectedTrashIds((prev) => toggleSelectAllVisible(prev, visibleConversationIds));
+      setSelectedTrashIds((prev) => toggleSelectAllVisible(prev, allFilteredIds));
     } else {
-      setSelectedActiveIds((prev) => toggleSelectAllVisible(prev, visibleConversationIds));
-    }
-  };
-
-  const handleSelectAllMatching = () => {
-    const merged = Array.from(new Set([...currentSelectionIds, ...allFilteredIds]));
-    if (convFilter === 'trash') {
-      setSelectedTrashIds(merged);
-    } else {
-      setSelectedActiveIds(merged);
+      setSelectedActiveIds((prev) => toggleSelectAllVisible(prev, allFilteredIds));
     }
   };
 
@@ -788,46 +944,48 @@ export function AdminDashboard({
     }
   };
 
-  const handleMoveToTrash = async (conv: ConversationRecord) => {
-    if (!canManageChat || chatActionId || bulkChatBusy) return;
-    setChatActionId(conv.playerId);
-    setChatError(null);
-    setChatSuccessNotice(null);
-    try {
-      await moveConversationToTrash(conv.playerId);
-      setSelectedActiveIds((prev) => prev.filter((id) => id !== conv.playerId));
-      if (selectedPlayerId === conv.playerId) {
-        setSelectedPlayerId(null);
-      }
-      setChatSuccessNotice(`Moved ${conv.displayName} to Trash.`);
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Failed to move chat to Trash.');
-    } finally {
-      setChatActionId(null);
-    }
+  const handleRequestMoveToTrash = (targets: ConversationRecord[]) => {
+    if (!canManageChat || chatActionId || bulkChatBusy || targets.length === 0) return;
+    setConfirmMoveToTrashTargets(targets);
   };
 
-  const handleBulkMoveToTrash = async () => {
+  const handleRequestBulkMoveToTrash = () => {
     if (!canManageChat || bulkChatBusy || chatActionId || selectedActiveIds.length === 0) return;
-    const targets = Array.from(new Set(selectedActiveIds));
-    setBulkChatBusy(true);
+    const selectedSet = new Set(selectedActiveIds);
+    const targets = conversations.filter((c) => !c.isDeleted && selectedSet.has(c.playerId));
+    if (targets.length === 0) return;
+    setConfirmMoveToTrashTargets(targets);
+  };
+
+  const handleConfirmMoveToTrash = async () => {
+    if (!canManageChat || confirmMoveToTrashTargets.length === 0 || movingToTrash) return;
+    const targets = confirmMoveToTrashTargets;
+    const targetIds = targets.map((t) => t.playerId);
+    setMovingToTrash(true);
     setChatError(null);
     setChatSuccessNotice(null);
     try {
-      const movedCount = await moveConversationsToTrash(targets);
-      setSelectedActiveIds((prev) => prev.filter((id) => !targets.includes(id)));
-      if (selectedPlayerId && targets.includes(selectedPlayerId)) {
+      if (targets.length === 1) {
+        await moveConversationToTrash(targets[0].playerId);
+      } else {
+        await moveConversationsToTrash(targetIds);
+      }
+      setSelectedActiveIds((prev) => prev.filter((id) => !targetIds.includes(id)));
+      if (selectedPlayerId && targetIds.includes(selectedPlayerId)) {
         setSelectedPlayerId(null);
       }
+      setConfirmMoveToTrashTargets([]);
       setChatSuccessNotice(
-        `Moved ${movedCount} ${movedCount === 1 ? 'player' : 'players'} to Trash.`,
+        targets.length === 1
+          ? `Moved ${targets[0].displayName} to Trash.`
+          : `Moved ${targets.length} players to Trash.`,
       );
     } catch (err) {
       setChatError(
         err instanceof Error ? err.message : 'Failed to move selected players to Trash.',
       );
     } finally {
-      setBulkChatBusy(false);
+      setMovingToTrash(false);
     }
   };
 
@@ -1452,34 +1610,96 @@ export function AdminDashboard({
                 <span>Admins ({adminAccounts.length})</span>
               </button>
             )}
+
+            {(canManageChat || canManagePlatforms) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'settings'
+                    ? 'milon-btn-gold'
+                    : 'text-[#B8B4CC] hover:text-white'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Settings</span>
+              </button>
+            )}
           </div>
 
           {canManageChat && (
-            <button
-              type="button"
-              onClick={() => setAdminPushPanelOpen((prev) => !prev)}
-              aria-expanded={adminPushPanelOpen}
-              className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                adminPushPanelOpen
-                  ? 'border-[#FFD24A]/60 bg-[#FFD24A]/15 text-[#FFD24A]'
-                  : adminPushEnabled && adminPushPermission === 'granted'
-                    ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
-                    : adminPushPermission === 'denied'
-                      ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
-                      : 'border-[#FFD24A]/35 bg-[#FFD24A]/10 text-[#FFD24A] hover:bg-[#FFD24A]/20'
-              }`}
-            >
-              {adminPushEnabled && adminPushPermission === 'granted' ? (
-                <BellRing className="w-3.5 h-3.5" />
-              ) : adminPushPermission === 'denied' ? (
-                <BellOff className="w-3.5 h-3.5" />
-              ) : (
-                <Bell className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {adminPushEnabled && adminPushPermission === 'granted' ? 'Alerts On' : 'Alerts'}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (adminSoundEnabled && adminSoundBlocked) {
+                    void testAdminSound();
+                  } else {
+                    void toggleAdminSound();
+                  }
+                }}
+                aria-label={
+                  adminSoundEnabled && adminSoundBlocked
+                    ? 'Tap to enable notification sound'
+                    : adminSoundEnabled
+                      ? 'Mute admin notification sound'
+                      : 'Enable admin notification sound'
+                }
+                title={
+                  adminSoundEnabled && adminSoundBlocked
+                    ? 'Browser blocked sound — click to enable'
+                    : adminSoundEnabled
+                      ? 'Notification Sound: ON'
+                      : 'Notification Sound: OFF'
+                }
+                className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  adminSoundEnabled && adminSoundBlocked
+                    ? 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FDE68A]'
+                    : adminSoundEnabled
+                      ? 'border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
+                      : 'border-white/15 bg-white/5 text-[#9B9EB2] hover:text-white'
+                }`}
+              >
+                {adminSoundEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {adminSoundEnabled && adminSoundBlocked
+                    ? 'Enable Sound'
+                    : adminSoundEnabled
+                      ? 'Sound On'
+                      : 'Sound Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAdminPushPanelOpen((prev) => !prev)}
+                aria-expanded={adminPushPanelOpen}
+                className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  adminPushPanelOpen
+                    ? 'border-[#FFD24A]/60 bg-[#FFD24A]/15 text-[#FFD24A]'
+                    : adminPushEnabled && adminPushPermission === 'granted'
+                      ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#86EFAC] hover:bg-[#22C55E]/20'
+                      : adminPushPermission === 'denied'
+                        ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+                        : 'border-[#FFD24A]/35 bg-[#FFD24A]/10 text-[#FFD24A] hover:bg-[#FFD24A]/20'
+                }`}
+              >
+                {adminPushEnabled && adminPushPermission === 'granted' ? (
+                  <BellRing className="w-3.5 h-3.5" />
+                ) : adminPushPermission === 'denied' ? (
+                  <BellOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {adminPushEnabled && adminPushPermission === 'granted' ? 'Alerts On' : 'Alerts'}
+                </span>
+              </button>
+            </>
           )}
 
           <button
@@ -1593,29 +1813,17 @@ export function AdminDashboard({
                         <input
                           ref={trashSelectAllRef}
                           type="checkbox"
-                          checked={allVisibleSelected}
-                          onChange={handleToggleSelectAllVisible}
+                          checked={allFilteredSelected}
+                          onChange={handleToggleSelectAllMatching}
                           aria-label="Select all players in Trash"
                           className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#EF4444] cursor-pointer"
                         />
                         <span className="text-[11px] font-medium">
                           {selectedTrashIds.length > 0
-                            ? `${selectedTrashIds.length} selected`
-                            : 'Select All'}
+                            ? `${selectedTrashIds.length} of ${filteredConversations.length} selected`
+                            : `Select All (${filteredConversations.length})`}
                         </span>
                       </label>
-
-                      {paginatedConversations.totalItems > paginatedConversations.items.length &&
-                        allVisibleSelected &&
-                        selectedTrashIds.length < paginatedConversations.totalItems && (
-                          <button
-                            type="button"
-                            onClick={handleSelectAllMatching}
-                            className="text-[11px] font-semibold text-[#FFD24A] hover:underline cursor-pointer"
-                          >
-                            Select all {paginatedConversations.totalItems}
-                          </button>
-                        )}
                     </div>
                   )}
 
@@ -1654,29 +1862,17 @@ export function AdminDashboard({
                         <input
                           ref={activeSelectAllRef}
                           type="checkbox"
-                          checked={allVisibleSelected}
-                          onChange={handleToggleSelectAllVisible}
+                          checked={allFilteredSelected}
+                          onChange={handleToggleSelectAllMatching}
                           aria-label="Select all players"
                           className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#E5B84B] cursor-pointer"
                         />
                         <span className="text-[11px] font-medium">
                           {selectedActiveIds.length > 0
-                            ? `${selectedActiveIds.length} selected`
-                            : 'Select All'}
+                            ? `${selectedActiveIds.length} of ${filteredConversations.length} selected`
+                            : `Select All (${filteredConversations.length})`}
                         </span>
                       </label>
-
-                      {paginatedConversations.totalItems > paginatedConversations.items.length &&
-                        allVisibleSelected &&
-                        selectedActiveIds.length < paginatedConversations.totalItems && (
-                          <button
-                            type="button"
-                            onClick={handleSelectAllMatching}
-                            className="text-[11px] font-semibold text-[#FFD24A] hover:underline cursor-pointer"
-                          >
-                            Select all {paginatedConversations.totalItems}
-                          </button>
-                        )}
                     </div>
 
                     {selectedActiveIds.length > 0 && (
@@ -1691,7 +1887,7 @@ export function AdminDashboard({
                         <button
                           type="button"
                           disabled={bulkChatBusy}
-                          onClick={handleBulkMoveToTrash}
+                          onClick={handleRequestBulkMoveToTrash}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-[11px] font-semibold text-[#FCA5A5] disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           {bulkChatBusy ? (
@@ -1920,10 +2116,10 @@ export function AdminDashboard({
                             disabled={busy}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleMoveToTrash(conv);
+                              handleRequestMoveToTrash([conv]);
                             }}
                             aria-label="Delete chat"
-                            title="Delete chat (move to Trash)"
+                            title="Move player to Trash"
                             className="p-1 rounded-md text-[#8C8FA3] hover:text-[#F87171] hover:bg-[#EF4444]/15 disabled:opacity-40 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2626,6 +2822,25 @@ export function AdminDashboard({
         </div>
       )}
 
+      {/* TAB 4: SETTINGS (Players quick view, Installations, 120% Bonus, Cashouts) */}
+      {activeTab === 'settings' && (canManageChat || canManagePlatforms) && (
+        <AdminSettingsTab
+          adminEmail={adminSession.email}
+          canManageChat={canManageChat}
+          canManagePlatforms={canManagePlatforms}
+          conversations={conversations}
+          hubConfig={hubConfig}
+          installStats={installStats}
+          installEvents={installEvents}
+          bonusClaims={bonusClaims}
+          cashoutRequests={cashoutRequests}
+          onJumpToChatFilter={(filter) => {
+            setActiveTab('chat');
+            setConvFilter(filter);
+          }}
+        />
+      )}
+
       {/* Owner-Only Admin Create / Edit Modal */}
       {adminModalOpen && isOwner && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
@@ -2956,6 +3171,91 @@ export function AdminDashboard({
         </div>
       )}
 
+      {/* Move to Trash Confirmation Modal (Single & Bulk) */}
+      {confirmMoveToTrashTargets.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="move-trash-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="milon-glass rounded-2xl w-full max-w-md border-[#F59E0B]/40 overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/35 flex items-center justify-center text-[#FBBF24]">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <h3 id="move-trash-title" className="font-display text-base font-bold text-white">
+                  {confirmMoveToTrashTargets.length === 1
+                    ? 'Move Player to Trash?'
+                    : `Move ${confirmMoveToTrashTargets.length} Players to Trash?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={movingToTrash}
+                onClick={() => setConfirmMoveToTrashTargets([])}
+                aria-label="Close confirmation"
+                className="p-1.5 rounded-lg text-[#A6A8B8] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {confirmMoveToTrashTargets.length === 1 ? (
+                <p className="text-sm text-[#D6D3E6] leading-relaxed">
+                  Are you sure you want to move{' '}
+                  <strong className="text-white">{confirmMoveToTrashTargets[0].displayName}</strong>{' '}
+                  to Trash?
+                </p>
+              ) : (
+                <p className="text-sm text-[#D6D3E6] leading-relaxed">
+                  Are you sure you want to move{' '}
+                  <strong className="text-white">
+                    {confirmMoveToTrashTargets.length} selected players
+                  </strong>{' '}
+                  to Trash?
+                </p>
+              )}
+
+              <p className="text-xs text-[#FDE68A] bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-xl p-3 leading-relaxed">
+                Deleted players are moved to the Trash section and can be restored anytime or
+                deleted permanently later.
+              </p>
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  disabled={movingToTrash}
+                  onClick={() => setConfirmMoveToTrashTargets([])}
+                  className="px-4 py-2 rounded-xl border border-white/12 text-xs font-semibold text-[#C2C4D2] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={movingToTrash}
+                  onClick={handleConfirmMoveToTrash}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#EF4444] hover:bg-[#DC2626] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {movingToTrash ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {confirmMoveToTrashTargets.length === 1
+                      ? 'Move to Trash'
+                      : `Move ${confirmMoveToTrashTargets.length} to Trash`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Permanent Deletion Confirmation Modal (Single & Bulk) */}
       {confirmPermanentDeleteTargets.length > 0 && (
         <div
@@ -3133,6 +3433,12 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+
+      {/* Separate Admin Panel Installation Prompt (shown ONLY after Admin Sign-In) */}
+      <AdminInstallPopup
+        enabledByAdminSettings={hubConfig.adminInstallPopupEnabled}
+        isAuthenticatedAdmin={Boolean(user && adminSession)}
+      />
     </div>
   );
 }

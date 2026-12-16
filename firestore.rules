@@ -621,5 +621,151 @@ service cloud.firestore {
     match /push_receipts/{receiptId} {
       allow read, write: if false;
     }
+
+    // -------------------------------------------------------------------------
+    // Hub Settings, Install Telemetry, 120% Installation Bonus & Cashouts
+    // -------------------------------------------------------------------------
+    function isValidHubPublicConfig(data) {
+      return data.keys().hasAll([
+          'id', 'playerInstallPopupEnabled', 'adminInstallPopupEnabled',
+          'installBonusEnabled', 'installBonusPercentage', 'installBonusEligibilityRule',
+          'installBonusTerms', 'installBonusWageringTerms',
+          'standardCashoutTimeText', 'bonusCashoutTimeText',
+          'updatedByEmail', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playerInstallPopupEnabled', 'adminInstallPopupEnabled',
+          'installBonusEnabled', 'installBonusPercentage', 'installBonusEligibilityRule',
+          'installBonusTerms', 'installBonusWageringTerms',
+          'standardCashoutTimeText', 'bonusCashoutTimeText',
+          'updatedByEmail', 'updatedAt'
+        ])
+        && data.id == 'public_config'
+        && data.playerInstallPopupEnabled is bool
+        && data.adminInstallPopupEnabled is bool
+        && data.installBonusEnabled is bool
+        && data.installBonusPercentage is int && data.installBonusPercentage >= 1 && data.installBonusPercentage <= 500
+        && data.installBonusEligibilityRule in ['first_time_installed_pwa', 'first_time_any']
+        && data.installBonusTerms is string && data.installBonusTerms.size() <= 1200
+        && data.installBonusWageringTerms is string && data.installBonusWageringTerms.size() <= 1200
+        && data.standardCashoutTimeText is string && data.standardCashoutTimeText.size() >= 1 && data.standardCashoutTimeText.size() <= 80
+        && data.bonusCashoutTimeText is string && data.bonusCashoutTimeText.size() >= 1 && data.bonusCashoutTimeText.size() <= 80
+        && data.updatedByEmail is string && data.updatedByEmail.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBonusClaim(data) {
+      return data.keys().hasAll([
+          'id', 'playerId', 'displayName', 'bonusPercentage', 'bonusTitle',
+          'status', 'eligibilityRule', 'deviceId', 'platform', 'browser',
+          'isStandalone', 'termsSnapshot', 'wageringSnapshot', 'adminNote',
+          'claimedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playerId', 'displayName', 'bonusPercentage', 'bonusTitle',
+          'status', 'eligibilityRule', 'deviceId', 'platform', 'browser',
+          'isStandalone', 'termsSnapshot', 'wageringSnapshot', 'adminNote',
+          'claimedAt', 'updatedAt'
+        ])
+        && isPlayerToken(data.id)
+        && data.playerId == data.id
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.bonusPercentage is int && data.bonusPercentage >= 1 && data.bonusPercentage <= 500
+        && data.bonusTitle is string && data.bonusTitle.size() >= 1 && data.bonusTitle.size() <= 120
+        && data.status in ['claimed', 'credited', 'revoked']
+        && data.eligibilityRule in ['first_time_installed_pwa', 'first_time_any']
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80
+        && data.platform in ['android', 'ios', 'windows', 'mac', 'other']
+        && data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 64
+        && data.isStandalone is bool
+        && data.termsSnapshot is string && data.termsSnapshot.size() <= 1200
+        && data.wageringSnapshot is string && data.wageringSnapshot.size() <= 1200
+        && data.adminNote is string && data.adminNote.size() <= 300
+        && data.claimedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashoutRequest(data) {
+      return data.keys().hasAll([
+          'id', 'playerId', 'displayName', 'amount', 'platformName',
+          'payoutMethod', 'accountHandle', 'status', 'isPaid',
+          'qualifiesForFastBonusCashout', 'estimatedProcessingText',
+          'adminNote', 'statusHistory', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'playerId', 'displayName', 'amount', 'platformName',
+          'payoutMethod', 'accountHandle', 'status', 'isPaid',
+          'qualifiesForFastBonusCashout', 'estimatedProcessingText',
+          'adminNote', 'statusHistory', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() >= 6 && data.id.size() <= 64
+        && isPlayerToken(data.playerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000
+        && data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 80
+        && data.payoutMethod is string && data.payoutMethod.size() >= 1 && data.payoutMethod.size() <= 64
+        && data.accountHandle is string && data.accountHandle.size() >= 1 && data.accountHandle.size() <= 120
+        && data.status in ['pending', 'processing', 'approved', 'rejected', 'completed']
+        && data.isPaid is bool
+        && (data.status != 'completed' || data.isPaid == true)
+        && data.qualifiesForFastBonusCashout is bool
+        && data.estimatedProcessingText is string && data.estimatedProcessingText.size() >= 1 && data.estimatedProcessingText.size() <= 80
+        && data.adminNote is string && data.adminNote.size() <= 300
+        && data.statusHistory is list && data.statusHistory.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /app_settings/{docId} {
+      allow get: if docId == 'public_config'
+        || (docId == 'install_stats' && (hasAdminPermission('manageChat') || hasAdminPermission('managePlatforms')));
+      allow list: if false;
+      allow create, update: if docId == 'public_config'
+        && (hasAdminPermission('manageChat') || hasAdminPermission('managePlatforms'))
+        && isValidHubPublicConfig(incoming())
+        && incoming().id == 'public_config'
+        && incoming().updatedByEmail.lower() == request.auth.token.email.lower()
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /install_events/{eventId} {
+      allow get, list: if hasAdminPermission('manageChat') || hasAdminPermission('managePlatforms');
+      allow write: if false;
+    }
+
+    match /bonus_claims/{playerId} {
+      allow get: if hasAdminPermission('manageChat') || isPlayerToken(playerId);
+      allow list: if hasAdminPermission('manageChat');
+      allow create, delete: if false;
+      allow update: if hasAdminPermission('manageChat')
+        && isPlayerToken(playerId)
+        && isValidBonusClaim(incoming())
+        && incoming().id == existing().id
+        && incoming().playerId == existing().playerId
+        && incoming().bonusPercentage == existing().bonusPercentage
+        && incoming().deviceId == existing().deviceId
+        && incoming().claimedAt == existing().claimedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+    }
+
+    match /cashout_requests/{requestId} {
+      allow get, list: if hasAdminPermission('manageChat');
+      allow create, delete: if false;
+      allow update: if hasAdminPermission('manageChat')
+        && isValidId(requestId)
+        && isValidCashoutRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().playerId == existing().playerId
+        && incoming().amount == existing().amount
+        && incoming().qualifiesForFastBonusCashout == existing().qualifiesForFastBonusCashout
+        && incoming().estimatedProcessingText == existing().estimatedProcessingText
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'isPaid', 'adminNote', 'statusHistory', 'updatedAt'
+        ]);
+    }
   }
 }

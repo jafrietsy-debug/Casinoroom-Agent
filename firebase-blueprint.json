@@ -606,6 +606,182 @@
         }
       },
       "required": ["id", "role", "playerId", "messageId", "sentCount", "createdAt"]
+    },
+    "HubPublicConfig": {
+      "title": "HubPublicConfig",
+      "description": "Admin-managed settings for PWA installation popups, 120% install bonus rules, and cashout processing timeframes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "playerInstallPopupEnabled": { "type": "boolean" },
+        "adminInstallPopupEnabled": { "type": "boolean" },
+        "installBonusEnabled": { "type": "boolean" },
+        "installBonusPercentage": { "type": "integer" },
+        "installBonusEligibilityRule": {
+          "type": "string",
+          "enum": ["first_time_installed_pwa", "first_time_any"]
+        },
+        "installBonusTerms": { "type": "string", "maxLength": 1200 },
+        "installBonusWageringTerms": { "type": "string", "maxLength": 1200 },
+        "standardCashoutTimeText": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "bonusCashoutTimeText": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "playerInstallPopupEnabled",
+        "adminInstallPopupEnabled",
+        "installBonusEnabled",
+        "installBonusPercentage",
+        "installBonusEligibilityRule",
+        "installBonusTerms",
+        "installBonusWageringTerms",
+        "standardCashoutTimeText",
+        "bonusCashoutTimeText",
+        "updatedByEmail",
+        "updatedAt"
+      ]
+    },
+    "InstallStats": {
+      "title": "InstallStats",
+      "description": "Server-aggregated PWA installation metrics and platform breakdown for Admin Settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "totalPlayerInstalls": { "type": "integer" },
+        "totalAdminInstalls": { "type": "integer" },
+        "androidCount": { "type": "integer" },
+        "iosCount": { "type": "integer" },
+        "windowsCount": { "type": "integer" },
+        "macCount": { "type": "integer" },
+        "otherCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "totalPlayerInstalls",
+        "totalAdminInstalls",
+        "androidCount",
+        "iosCount",
+        "windowsCount",
+        "macCount",
+        "otherCount",
+        "updatedAt"
+      ]
+    },
+    "InstallEvent": {
+      "title": "InstallEvent",
+      "description": "Deduplicated device installation record tracked by Admin Settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "role": { "type": "string", "enum": ["player", "admin"] },
+        "platform": { "type": "string", "enum": ["android", "ios", "windows", "mac", "other"] },
+        "browser": { "type": "string", "maxLength": 64 },
+        "isStandalone": { "type": "boolean" },
+        "playerId": { "type": "string", "maxLength": 64 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "role",
+        "platform",
+        "browser",
+        "isStandalone",
+        "playerId",
+        "deviceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BonusClaim": {
+      "title": "BonusClaim",
+      "description": "Single-claim first-time app installation bonus record keyed strictly by playerId.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "playerId": { "type": "string", "pattern": "^milon_[a-zA-Z0-9]{18,48}$" },
+        "displayName": { "type": "string", "maxLength": 40 },
+        "bonusPercentage": { "type": "integer" },
+        "bonusTitle": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["claimed", "credited", "revoked"] },
+        "eligibilityRule": { "type": "string", "enum": ["first_time_installed_pwa", "first_time_any"] },
+        "deviceId": { "type": "string", "maxLength": 80 },
+        "platform": { "type": "string", "enum": ["android", "ios", "windows", "mac", "other"] },
+        "browser": { "type": "string", "maxLength": 64 },
+        "isStandalone": { "type": "boolean" },
+        "termsSnapshot": { "type": "string", "maxLength": 1200 },
+        "wageringSnapshot": { "type": "string", "maxLength": 1200 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "playerId",
+        "displayName",
+        "bonusPercentage",
+        "bonusTitle",
+        "status",
+        "eligibilityRule",
+        "deviceId",
+        "platform",
+        "browser",
+        "isStandalone",
+        "termsSnapshot",
+        "wageringSnapshot",
+        "adminNote",
+        "claimedAt",
+        "updatedAt"
+      ]
+    },
+    "CashoutRequest": {
+      "title": "CashoutRequest",
+      "description": "Player cashout request with server-verified bonus fast-processing eligibility and status history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "playerId": { "type": "string", "pattern": "^milon_[a-zA-Z0-9]{18,48}$" },
+        "displayName": { "type": "string", "maxLength": 40 },
+        "amount": { "type": "number" },
+        "platformName": { "type": "string", "maxLength": 80 },
+        "payoutMethod": { "type": "string", "maxLength": 64 },
+        "accountHandle": { "type": "string", "maxLength": 120 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "processing", "approved", "rejected", "completed"]
+        },
+        "isPaid": { "type": "boolean" },
+        "qualifiesForFastBonusCashout": { "type": "boolean" },
+        "estimatedProcessingText": { "type": "string", "maxLength": 80 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "statusHistory": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "playerId",
+        "displayName",
+        "amount",
+        "platformName",
+        "payoutMethod",
+        "accountHandle",
+        "status",
+        "isPaid",
+        "qualifiesForFastBonusCashout",
+        "estimatedProcessingText",
+        "adminNote",
+        "statusHistory",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -648,6 +824,22 @@
     "/push_receipts/{receiptId}": {
       "schema": { "$ref": "#/entities/PushReceipt" },
       "description": "Server-only push notification dispatch receipts for duplicate prevention."
+    },
+    "/app_settings/{docId}": {
+      "schema": { "$ref": "#/entities/HubPublicConfig" },
+      "description": "Public configuration (public_config) and admin-only install metrics (install_stats)."
+    },
+    "/install_events/{eventId}": {
+      "schema": { "$ref": "#/entities/InstallEvent" },
+      "description": "Server-recorded deduplicated PWA installations for admin platform telemetry."
+    },
+    "/bonus_claims/{playerId}": {
+      "schema": { "$ref": "#/entities/BonusClaim" },
+      "description": "Single-claim first-time app installation bonus records per player."
+    },
+    "/cashout_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CashoutRequest" },
+      "description": "Player cashout requests managed by Admin with verified bonus processing rules."
     }
   }
 }

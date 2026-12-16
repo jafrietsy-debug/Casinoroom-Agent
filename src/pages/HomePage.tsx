@@ -30,6 +30,7 @@ interface HomePageProps {
   platforms: PlatformItem[];
   onNavigate: (page: PageView) => void;
   onOpenChat: (platformContext?: string) => void;
+  onContactAction?: (linkId: string) => void;
 }
 
 const RULE_HIGHLIGHTS = [
@@ -194,7 +195,12 @@ function PopularGameCard({
   );
 }
 
-export function HomePage({ platforms, onNavigate, onOpenChat }: HomePageProps) {
+export function HomePage({
+  platforms,
+  onNavigate,
+  onOpenChat,
+  onContactAction,
+}: HomePageProps) {
   const [desktopBannerError, setDesktopBannerError] = useState(false);
   const [mobileBannerError, setMobileBannerError] = useState(false);
 
@@ -624,7 +630,7 @@ export function HomePage({ platforms, onNavigate, onOpenChat }: HomePageProps) {
       </section>
 
       {/* 5. Separated Follow MILON (Social Pages) & Contact MILON (Direct Messages) */}
-      <HomepageSocialSection />
+      <HomepageSocialSection onContactClick={onContactAction} />
       </div>
     </div>
   );

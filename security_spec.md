@@ -9,6 +9,10 @@
 6. **Temporal Integrity & Immutability**: `createdAt`, `updatedAt`, and `lastSeen` must equal `request.time`. `playerId`, `createdAt`, `email`, and `createdByEmail` are immutable after creation.
 7. **Push Token Isolation & Ownership**: Admin FCM subscriptions in `/push_subscriptions/{subscriptionId}` can only be created, listed, read, updated, or deleted by the signed-in, verified Admin owning that `uid` with `manageChat` permission. Players can never list `/push_subscriptions` or touch admin tokens, and can only manage subscriptions bound to their own unguessable `playerId` token. Server deduplication locks in `/push_receipts/{receiptId}` deny all client reads/writes.
 
+8. **Installation Bonus Integrity**: `/bonus_claims/{playerId}` enforces 1 claim per playerId, prevents client-forged creation (`allow create: if false`, server-validated via `/api/bonus/claim`), and rejects duplicate claims across reinstalls/devices.
+9. **Cashout Paid & Fast-Track Enforcement**: `/cashout_requests/{requestId}` cannot be created directly by clients (server-computed `qualifiesForFastBonusCashout` based on verified `/bonus_claims/{playerId}`), cannot be marked `status == 'completed'` unless `isPaid == true`, and can never be listed or modified by anonymous users.
+10. **Hub Settings & Install Telemetry**: `/app_settings/public_config` is admin-writable only; `/app_settings/install_stats` and `/install_events/*` are server-written only and readable only by authorized admins.
+
 ## 2. The Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Platform Creation**: Anonymous user attempts `create` on `/platforms/hacked_game`.
 2. **Email Spoofing Admin Bypass**: User with `email: 'jafrietsy@gmail.com'` and `email_verified: false` attempts `list` on `/conversations`.
@@ -35,4 +39,9 @@
 23. **Player Spoofing Admin Push Token**: Anonymous player attempts `create` on `/push_subscriptions/adm_fake_dev12345678` with `role: 'admin'`.
 24. **Cross-User Push Token Enumeration**: Anonymous player or non-owner admin attempts `list` on `/push_subscriptions` without matching `ownerId == request.auth.uid`.
 25. **Client Tampering Push Receipts**: Any client attempts `read` or `write` on `/push_receipts/{receiptId}`.
+26. **Client-Forged Bonus Claim**: Anonymous player attempts direct `create` on `/bonus_claims/{playerId}` bypassing standalone PWA verification.
+27. **Unpaid Cashout Completion**: Admin attempts `update` on `/cashout_requests/{id}` setting `status: 'completed'` while `isPaid: false`.
+28. **Cross-Player Cashout Enumeration**: Anonymous player attempts `list` on `/cashout_requests`.
+29. **Client Fast-Track Spoofing**: Anonymous player attempts `create` or `update` on `/cashout_requests/{id}` setting `qualifiesForFastBonusCashout: true`.
+30. **Public Read of Install Stats**: Anonymous player attempts `get` on `/app_settings/install_stats` or `list` on `/install_events`.
 

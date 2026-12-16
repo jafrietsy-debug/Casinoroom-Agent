@@ -58,7 +58,13 @@ if (
 ) {
   registerRoute(
     new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-      denylist: [/^\/api\//, /^\/robots\.txt$/, /^\/sitemap\.xml$/],
+      denylist: [
+        /^\/api\//,
+        /^\/robots\.txt$/,
+        /^\/sitemap\.xml$/,
+        /^\/manifest\.webmanifest$/,
+        /^\/admin-manifest\.webmanifest$/,
+      ],
     }),
   );
 }
@@ -176,6 +182,28 @@ self.addEventListener('push', (event) => {
           },
         });
         return;
+      }
+
+      const eventKey = data.messageId ? `msg:${data.messageId}` : `push:${tag}`;
+      for (const client of windowClients) {
+        try {
+          const clientUrl = new URL(client.url);
+          if (clientUrl.origin !== self.location.origin) continue;
+          const matchesRole =
+            role === 'admin'
+              ? clientUrl.pathname.startsWith('/admin')
+              : !clientUrl.pathname.startsWith('/admin');
+          if (matchesRole) {
+            client.postMessage({
+              type: 'MILON_PLAY_SOUND',
+              role,
+              eventKey,
+              playerId: data.playerId || '',
+            });
+          }
+        } catch {
+          // Ignore malformed client URL
+        }
       }
 
       await showMilonNotification(

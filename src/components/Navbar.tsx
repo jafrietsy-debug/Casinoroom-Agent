@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Menu, MessageSquare, X } from 'lucide-react';
+import { Gift, Menu, MessageSquare, X } from 'lucide-react';
 import { PageView } from '../types';
 import { MILON_HEADER_LOGO } from './BrandAssets';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -9,6 +9,9 @@ interface NavbarProps {
   currentPage: PageView;
   onNavigate: (page: PageView) => void;
   onOpenChat: () => void;
+  onContactAction?: (linkId: string) => void;
+  onOpenInstallPopup?: () => void;
+  onOpenBenefits?: (tab?: 'bonus' | 'cashout') => void;
   unreadCount: number;
 }
 
@@ -18,7 +21,15 @@ const NAV_ITEMS: { id: PageView; label: string }[] = [
   { id: 'rules', label: 'Rules' },
 ];
 
-export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: NavbarProps) {
+export function Navbar({
+  currentPage,
+  onNavigate,
+  onOpenChat,
+  onContactAction,
+  onOpenInstallPopup,
+  onOpenBenefits,
+  unreadCount,
+}: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
 
@@ -83,8 +94,28 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
 
         {/* Zone 3: Separated Social/Contact Groups + Live Support CTA + Compact Mobile Toggle */}
         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-          <PWAInstallButton compact className="hidden sm:inline-flex" />
-          <HeaderSocialBar />
+          {currentPage !== 'admin' && (
+            <>
+              <PWAInstallButton
+                compact
+                className="hidden sm:inline-flex"
+                onOpenInstallModal={onOpenInstallPopup}
+              />
+              {onOpenBenefits && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBenefits('bonus')}
+                  aria-label="App Bonus and Cashout Center"
+                  title="App Bonus & Cashout"
+                  className="hidden lg:inline-flex items-center gap-1.5 rounded-xl border border-[#FFD24A]/30 bg-[#120D22]/85 hover:border-[#FFD24A]/65 text-[#F8E596] px-2.5 py-2 min-h-[38px] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Gift className="w-3.5 h-3.5 text-[#FFD24A] shrink-0" />
+                  <span className="hidden xl:inline">Bonus &amp; Cashout</span>
+                </button>
+              )}
+            </>
+          )}
+          <HeaderSocialBar onContactClick={onContactAction} />
           <button
             type="button"
             onClick={onOpenChat}
@@ -131,10 +162,28 @@ export function Navbar({ currentPage, onNavigate, onOpenChat, unreadCount }: Nav
               </button>
             );
           })}
-          <MobileDrawerSocialSection />
-          <div className="pt-2 flex justify-start">
-            <PWAInstallButton compact />
-          </div>
+          <MobileDrawerSocialSection onContactClick={onContactAction} />
+          {currentPage !== 'admin' && (
+            <div className="pt-2 flex flex-wrap items-center gap-2">
+              <PWAInstallButton compact onOpenInstallModal={() => {
+                setMobileOpen(false);
+                onOpenInstallPopup?.();
+              }} />
+              {onOpenBenefits && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    onOpenBenefits('bonus');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FFD24A]/35 bg-[#120D22] text-[#FFD24A] px-3 py-2 min-h-[38px] text-xs font-bold cursor-pointer"
+                >
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <span>Bonus &amp; Cashout</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </header>

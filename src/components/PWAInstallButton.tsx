@@ -5,15 +5,37 @@ import { useOnlineStatus, usePWAInstall } from '../services/pwaService';
 export function PWAInstallButton({
   compact = false,
   className = '',
+  onOpenInstallModal,
 }: {
   compact?: boolean;
   className?: string;
+  onOpenInstallModal?: () => void;
 }) {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isStandalone, isIOS, install } = usePWAInstall('player');
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) {
+  if (isInstalled || isStandalone) {
     return null;
+  }
+
+  if (onOpenInstallModal) {
+    return (
+      <button
+        type="button"
+        onClick={onOpenInstallModal}
+        aria-label="Install MILON Gaming Hub app"
+        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#FFD24A]/45 bg-[#FFD24A]/12 hover:bg-[#FFD24A]/22 text-[#FFD24A] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+          compact ? 'px-2.5 py-2 text-xs min-h-[38px]' : 'px-3.5 py-2 text-xs min-h-[40px]'
+        } ${className}`}
+      >
+        {isIOS ? (
+          <Smartphone className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          <Download className="w-3.5 h-3.5 shrink-0" />
+        )}
+        <span>Install App</span>
+      </button>
+    );
   }
 
   if (isInstallable) {

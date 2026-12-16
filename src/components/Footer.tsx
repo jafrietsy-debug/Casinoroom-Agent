@@ -6,9 +6,10 @@ import { FooterSocialSection } from './SocialBrandLinks';
 interface FooterProps {
   onNavigate: (page: PageView) => void;
   onOpenChat: () => void;
+  onContactAction?: (linkId: string) => void;
 }
 
-export function Footer({ onNavigate, onOpenChat }: FooterProps) {
+export function Footer({ onNavigate, onOpenChat, onContactAction }: FooterProps) {
   return (
     <footer className="border-t border-white/10 bg-[#05040A] text-[#B4B0C8]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -127,7 +128,7 @@ export function Footer({ onNavigate, onOpenChat }: FooterProps) {
           </div>
         </div>
 
-        <FooterSocialSection />
+        <FooterSocialSection onContactClick={onContactAction} />
 
         <div className="mt-8 pt-6 border-t border-white/8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#797592]">
           <span>&copy; {new Date().getFullYear()} MILON Gaming Hub. All rights reserved.</span>

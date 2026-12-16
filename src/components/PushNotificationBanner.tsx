@@ -1,5 +1,6 @@
-import { Bell, BellOff, BellRing, CheckCircle2, Loader2, ShieldAlert, Smartphone, Trash2 } from 'lucide-react';
+import { Bell, BellOff, BellRing, CheckCircle2, Loader2, ShieldAlert, Smartphone, Trash2, Volume2, VolumeX } from 'lucide-react';
 import type { PushDeviceRecord, PushEnableResult } from '../services/pushNotificationService';
+import { useNotificationSoundState } from '../services/notificationSoundService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface PushNotificationSettingsPanelProps {
@@ -45,6 +46,8 @@ export function PushNotificationSettingsPanel({
 }: PushNotificationSettingsPanelProps) {
   const isDenied = permission === 'denied';
   const activeCount = adminDevices?.filter((d) => d.enabled).length || 0;
+  const { soundEnabled, soundBlockedByAutoplay, toggleSound, testSound } =
+    useNotificationSoundState(role);
 
   return (
     <div className="rounded-2xl bg-[#0C0919] border border-[#A855F7]/35 p-3.5 sm:p-4 space-y-3 text-xs shadow-xl">
@@ -207,6 +210,66 @@ export function PushNotificationSettingsPanel({
         )}
 
         <PWAInstallButton compact />
+      </div>
+
+      {/* Custom Notification Sound Setting (ON/OFF + Autoplay Unlock) */}
+      <div className="pt-2 border-t border-white/10 space-y-2">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#07050E] border border-white/10">
+          <div className="flex items-center gap-2 min-w-0">
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#FFD24A] shrink-0" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-[#8C8FA3] shrink-0" />
+            )}
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-white truncate">Notification Sound</p>
+              <p className="text-[10px] text-[#8F8BA6] truncate">
+                {soundEnabled ? 'Sound alert active (ON)' : 'Muted on this device (OFF)'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void testSound();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] font-semibold text-[#E4E1F2] cursor-pointer"
+            >
+              Test Sound
+            </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundEnabled}
+              onClick={() => {
+                void toggleSound();
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-colors cursor-pointer ${
+                soundEnabled
+                  ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#86EFAC]'
+                  : 'bg-white/5 border-white/15 text-[#9B9EB2]'
+              }`}
+            >
+              {soundEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        {soundEnabled && soundBlockedByAutoplay && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#F59E0B]/12 border border-[#F59E0B]/35 text-[11px] text-[#FDE68A]">
+            <span>Browser blocked audio autoplay.</span>
+            <button
+              type="button"
+              onClick={() => {
+                void testSound();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#FFD24A] hover:bg-[#FFE07D] text-[#05040A] font-extrabold shrink-0 cursor-pointer"
+            >
+              Enable Sound
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Multi-device registered list for Admin */}

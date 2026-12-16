@@ -14,18 +14,27 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="MILON Hub" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link
-      rel="icon"
-      type="image/png"
-      href="/pwa-192x192.png"
-    />
+    <meta name="apple-mobile-web-app-title" content="MILON" />
+    <link rel="manifest" id="milon-web-manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
     <link
       rel="apple-touch-icon"
+      id="milon-apple-touch-icon"
       sizes="180x180"
       href="/apple-touch-icon.png"
     />
+    <script>
+      if (window.location.pathname.indexOf('/admin') === 0) {
+        var m = document.getElementById('milon-web-manifest');
+        if (m) m.setAttribute('href', '/admin-manifest.webmanifest');
+        var a = document.getElementById('milon-apple-touch-icon');
+        if (a) a.setAttribute('href', '/admin-apple-touch-icon.png');
+        var t = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+        if (t) t.setAttribute('content', 'MILON Admin');
+      }
+    </script>
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content="MILON Gaming Hub" />

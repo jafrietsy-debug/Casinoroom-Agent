@@ -5,17 +5,21 @@ import {
   BellRing,
   ExternalLink,
   FileText,
+  Gift,
   Image as ImageIcon,
   Loader2,
   MessageSquare,
   Paperclip,
   Send,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { ChatMessageRecord, ConversationRecord, WelcomeMessageItem } from '../types';
 import { CONTACT_MILON_LINKS } from '../config/socialLinks';
 import type { PushEnableResult } from '../services/pushNotificationService';
+import { useNotificationSoundState } from '../services/notificationSoundService';
 import { MilonMascotAvatar } from './BrandAssets';
 import { MessageBubble } from './MessageBubble';
 import { PinnedMessagesBar } from './PinnedMessagesBar';
@@ -49,7 +53,7 @@ export interface LiveChatPushSettings {
 }
 
 interface LiveChatWidgetProps {
-  playerId: string;
+  playerId: string | null;
   conversation: ConversationRecord | null;
   messages: ChatMessageRecord[];
   messagesLoaded: boolean;
@@ -59,10 +63,12 @@ interface LiveChatWidgetProps {
   syncError?: string | null;
   onOpen: () => void;
   onClose: () => void;
+  onEnsurePlayerId: () => string;
   onClearContext: () => void;
   onOptimisticMessage?: (msg: ChatMessageRecord) => void;
   onRollbackOptimisticMessage?: (msgId: string) => void;
   pushSettings?: LiveChatPushSettings;
+  onOpenBenefits?: (tab?: 'bonus' | 'cashout') => void;
 }
 
 export function LiveChatWidget({
@@ -76,10 +82,12 @@ export function LiveChatWidget({
   syncError,
   onOpen,
   onClose,
+  onEnsurePlayerId,
   onClearContext,
   onOptimisticMessage,
   onRollbackOptimisticMessage,
   pushSettings,
+  onOpenBenefits,
 }: LiveChatWidgetProps) {
   const [text, setText] = useState('');
   const [stagedFile, setStagedFile] = useState<File | null>(null);
@@ -100,6 +108,8 @@ export function LiveChatWidget({
       return false;
     }
   });
+  const { soundEnabled, soundBlockedByAutoplay, toggleSound, testSound } =
+    useNotificationSoundState('player');
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -117,7 +127,8 @@ export function LiveChatWidget({
     hasStartedEmptyOnboardingRef.current = true;
   }
 
-  const currentDisplayName = conversation?.displayName || getPlayerDisplayName(playerId);
+  const currentDisplayName =
+    conversation?.displayName || (playerId ? getPlayerDisplayName(playerId) : 'New Player');
   const isDefaultName = isDefaultPlayerDisplayName(conversation?.displayName);
   const hasNamePromptInThread = useMemo(
     () =>
@@ -161,7 +172,7 @@ export function LiveChatWidget({
   );
 
   useEffect(() => {
-    if (isOpen && unreadCount > 0) {
+    if (isOpen && unreadCount > 0 && playerId) {
       markPlayerRead(playerId);
     }
   }, [isOpen, unreadCount, playerId]);
@@ -245,17 +256,18 @@ export function LiveChatWidget({
       ? extractNameFromPlayerReply(trimmed, isDefaultName && hasNamePromptInThread)
       : null;
 
+    const activePlayerId = playerId || onEnsurePlayerId();
     setSending(true);
     setErrorMsg(null);
     let optimisticId = '';
     try {
       if (stagedFile) {
-        const uploaded = await uploadChatAttachment(stagedFile, playerId, 'player');
+        const uploaded = await uploadChatAttachment(stagedFile, activePlayerId, 'player');
         const isImg = uploaded.attachmentMime.startsWith('image/');
         setText('');
         setStagedFile(null);
         await sendPlayerMessage(
-          playerId,
+          activePlayerId,
           {
             text: trimmed,
             messageType: isImg ? 'image' : 'file',
@@ -275,7 +287,7 @@ export function LiveChatWidget({
       } else {
         setText('');
         await sendPlayerMessage(
-          playerId,
+          activePlayerId,
           {
             text: trimmed,
             platformContext,
@@ -303,6 +315,7 @@ export function LiveChatWidget({
 
   const handleWelcomePrompt = async (opt: { id: string; rawText: string; displayText: string }) => {
     if (sending) return;
+    const activePlayerId = playerId || onEnsurePlayerId();
     setSending(true);
     setErrorMsg(null);
     const isNameQuestion = /what is your name/i.test(opt.rawText);
@@ -310,7 +323,7 @@ export function LiveChatWidget({
     try {
       setClickedWelcomeIds((prev) => (prev.includes(opt.id) ? prev : [...prev, opt.id]));
       await sendPlayerMessage(
-        playerId,
+        activePlayerId,
         {
           text: opt.displayText,
           platformContext,
@@ -337,10 +350,11 @@ export function LiveChatWidget({
 
   const handleTogglePinMessage = async (msg: ChatMessageRecord) => {
     if (pinUpdatingId) return;
+    const activePlayerId = playerId || onEnsurePlayerId();
     setPinUpdatingId(msg.id);
     setErrorMsg(null);
     try {
-      await toggleMessagePin(playerId, msg.id, !msg.isPinned, 'player');
+      await toggleMessagePin(activePlayerId, msg.id, !msg.isPinned, 'player');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not update pinned message.');
     } finally {
@@ -350,16 +364,18 @@ export function LiveChatWidget({
 
   const handleEditOwnMessage = async (msg: ChatMessageRecord, newText: string) => {
     if (msg.sender !== 'player') return;
+    const activePlayerId = playerId || onEnsurePlayerId();
     setErrorMsg(null);
-    await editChatMessage(playerId, msg, newText);
+    await editChatMessage(activePlayerId, msg, newText);
   };
 
   const handleConfirmDeleteOwnMessage = async () => {
     if (!confirmDeleteMsg || confirmDeleteMsg.sender !== 'player' || deletingMsg) return;
+    const activePlayerId = playerId || onEnsurePlayerId();
     setDeletingMsg(true);
     setErrorMsg(null);
     try {
-      await deleteChatMessage(playerId, confirmDeleteMsg);
+      await deleteChatMessage(activePlayerId, confirmDeleteMsg);
       setConfirmDeleteMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete message.');
@@ -432,6 +448,17 @@ export function LiveChatWidget({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenBenefits && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBenefits('bonus')}
+                  aria-label="App Bonus and Cashout"
+                  title="App Bonus & Cashout"
+                  className="p-2 rounded-lg text-[#FFD24A] hover:bg-[#FFD24A]/15 transition-colors cursor-pointer"
+                >
+                  <Gift className="w-4 h-4" />
+                </button>
+              )}
               {pushSettings && (
                 <button
                   type="button"
@@ -472,6 +499,46 @@ export function LiveChatWidget({
                     )}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (soundEnabled && soundBlockedByAutoplay) {
+                    void testSound();
+                  } else {
+                    void toggleSound();
+                  }
+                }}
+                aria-label={
+                  soundEnabled && soundBlockedByAutoplay
+                    ? 'Tap to enable notification sound'
+                    : soundEnabled
+                      ? 'Mute notification sound'
+                      : 'Unmute notification sound'
+                }
+                title={
+                  soundEnabled && soundBlockedByAutoplay
+                    ? 'Browser blocked sound — tap to enable'
+                    : soundEnabled
+                      ? 'Notification Sound: ON (click to mute)'
+                      : 'Notification Sound: OFF (click to enable)'
+                }
+                className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+                  soundEnabled && soundBlockedByAutoplay
+                    ? 'text-[#FBBF24] hover:bg-[#F59E0B]/15'
+                    : soundEnabled
+                      ? 'text-[#4ADE80] hover:bg-[#22C55E]/15'
+                      : 'text-[#8C8FA3] hover:bg-white/10'
+                }`}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                {soundEnabled && soundBlockedByAutoplay && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#F59E0B]"
+                  />
+                )}
+              </button>
 
               <button
                 type="button"
@@ -548,6 +615,24 @@ export function LiveChatWidget({
                 </div>
               </div>
             )}
+
+          {/* Autoplay Blocked Sound Prompt for Player */}
+          {!pushPanelOpen && soundEnabled && soundBlockedByAutoplay && (
+            <div className="px-3.5 py-2 bg-[#1A1308] border-b border-[#F59E0B]/35 flex items-center justify-between gap-2 shrink-0">
+              <p className="text-[11px] text-[#FDE68A] truncate">
+                Tap to enable notification sound on this device
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  void testSound();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#FFD24A] hover:bg-[#FFE07D] text-[#05040A] text-[11px] font-extrabold shrink-0 cursor-pointer"
+              >
+                Enable Sound
+              </button>
+            </div>
+          )}
 
           {/* Platform Context Banner */}
           {platformContext && (
@@ -794,6 +879,7 @@ export function LiveChatWidget({
                 href={messengerLink}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => onEnsurePlayerId()}
                 aria-label="Open MILON Facebook Messenger in a new tab"
                 className="group flex items-center justify-center gap-2 min-h-[44px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-[#0084FF]/12 border border-white/10 hover:border-[#38BDF8]/50 text-[#C4C0D8] hover:text-white transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
               >

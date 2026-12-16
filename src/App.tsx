@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from './firebase';
 import {
   PageView,
   PlatformItem,
@@ -6,6 +8,7 @@ import {
   ConversationRecord,
   ChatMessageRecord,
   WelcomeMessageItem,
+  HubPublicConfig,
 } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
@@ -16,8 +19,15 @@ import { RulesPage } from './pages/RulesPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { LiveChatWidget } from './components/LiveChatWidget';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { getOrCreatePlayerId } from './services/playerIdentity';
-import { registerPwaServiceWorker } from './services/pwaService';
+import { PlayerInstallPopup } from './components/InstallPopups';
+import { PlayerBenefitsDrawer } from './components/PlayerBenefitsDrawer';
+import { getExistingPlayerId, getOrCreatePlayerId } from './services/playerIdentity';
+import { registerPwaServiceWorker, syncManifestForRoute } from './services/pwaService';
+import { playNotificationSound } from './services/notificationSoundService';
+import {
+  DEFAULT_HUB_PUBLIC_CONFIG,
+  subscribeHubPublicConfig,
+} from './services/hubFeaturesService';
 import {
   checkPushCapability,
   disablePushNotifications,
@@ -55,7 +65,7 @@ function resolveInitialPage(): PageView {
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<PageView>(resolveInitialPage);
-  const [playerId] = useState<string>(() => getOrCreatePlayerId());
+  const [playerId, setPlayerId] = useState<string | null>(() => getExistingPlayerId());
 
   const [platforms, setPlatforms] = useState<PlatformItem[]>(INITIAL_PLATFORMS);
   const [platformsLoading, setPlatformsLoading] = useState(true);
@@ -76,6 +86,8 @@ export default function App() {
   const [chatPlatformContext, setChatPlatformContext] = useState('');
   const chatOpenRef = useRef(chatOpen);
   chatOpenRef.current = chatOpen;
+  const playerMsgsInitForRef = useRef<string | null>(null);
+  const knownPlayerMsgIdsRef = useRef<Set<string>>(new Set());
 
   const [playerPushEnabled, setPlayerPushEnabled] = useState(false);
   const [playerPushPermission, setPlayerPushPermission] = useState<
@@ -89,6 +101,11 @@ export default function App() {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const [hubConfig, setHubConfig] = useState<HubPublicConfig>(DEFAULT_HUB_PUBLIC_CONFIG);
+  const [installPopupForceOpen, setInstallPopupForceOpen] = useState(false);
+  const [benefitsOpen, setBenefitsOpen] = useState(false);
+  const [benefitsTab, setBenefitsTab] = useState<'bonus' | 'cashout'>('bonus');
 
   const isPlayerView = currentPage !== 'admin';
 
@@ -112,6 +129,21 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    syncManifestForRoute(currentPage === 'admin');
+  }, [currentPage]);
+
+  useEffect(() => {
+    return subscribeHubPublicConfig(setHubConfig);
+  }, []);
+
+  const initializePlayerIdentity = useCallback((): string => {
+    const id = getOrCreatePlayerId();
+    setPlayerId((prev) => (prev === id ? prev : id));
+    void ensurePlayerConversation(id);
+    return id;
+  }, []);
+
   // Register unified PWA + FCM Service Worker and handle notification click deep-links
   useEffect(() => {
     void registerPwaServiceWorker();
@@ -119,6 +151,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('openChat') === '1' && !window.location.pathname.startsWith('/admin')) {
+        initializePlayerIdentity();
         setChatOpen(true);
         const cleanPath = window.location.pathname || '/';
         window.history.replaceState(null, '', cleanPath);
@@ -145,6 +178,7 @@ export default function App() {
         if (window.location.pathname.startsWith('/admin')) {
           window.history.pushState(null, '', '/');
         }
+        initializePlayerIdentity();
         setChatOpen(true);
       }
     };
@@ -153,7 +187,7 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
-  }, []);
+  }, [initializePlayerIdentity]);
 
   // Sync player push notification capabilities & active token when on player views
   useEffect(() => {
@@ -168,7 +202,7 @@ export default function App() {
       setPlayerPushPermission(cap.permission);
       setPlayerHasVapidKey(cap.hasVapidKey);
 
-      if (cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
+      if (playerId && cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
         const synced = await syncPushTokenIfGranted({ role: 'player', playerId });
         if (active) setPlayerPushEnabled(synced.enabled);
       } else if (active) {
@@ -193,10 +227,11 @@ export default function App() {
   }, [isPlayerView, playerId]);
 
   const handleEnablePlayerPush = useCallback(async (): Promise<PushEnableResult> => {
+    const activePlayerId = initializePlayerIdentity();
     setPlayerPushBusy(true);
     setPlayerPushFeedback(null);
     try {
-      const res = await enablePushNotifications({ role: 'player', playerId });
+      const res = await enablePushNotifications({ role: 'player', playerId: activePlayerId });
       setPlayerPushPermission(res.permission);
       if (res.ok) {
         setPlayerPushEnabled(true);
@@ -214,9 +249,10 @@ export default function App() {
     } finally {
       setPlayerPushBusy(false);
     }
-  }, [playerId]);
+  }, [initializePlayerIdentity]);
 
   const handleDisablePlayerPush = useCallback(async () => {
+    if (!playerId) return;
     setPlayerPushBusy(true);
     setPlayerPushFeedback(null);
     try {
@@ -414,11 +450,10 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Initialize anonymous player conversation + real-time presence tracking (public player views only)
+  // Subscribe to existing player conversation + presence tracking ONLY once a Player ID exists
   useEffect(() => {
-    if (!isPlayerView) return;
+    if (!isPlayerView || !playerId) return;
     let active = true;
-    ensurePlayerConversation(playerId);
 
     // Re-confirm online presence shortly after mount in case a quick browser refresh
     // sent a pagehide beacon that raced with initial mount.
@@ -438,6 +473,24 @@ export default function App() {
         setChatSyncError(null);
         setMessages(msgs);
         setMessagesLoaded(true);
+
+        if (playerMsgsInitForRef.current !== playerId) {
+          playerMsgsInitForRef.current = playerId;
+          knownPlayerMsgIdsRef.current = new Set(msgs.map((m) => m.id));
+        } else {
+          for (const m of msgs) {
+            if (!knownPlayerMsgIdsRef.current.has(m.id)) {
+              knownPlayerMsgIdsRef.current.add(m.id);
+              if (m.sender === 'admin') {
+                void playNotificationSound({
+                  role: 'player',
+                  eventKey: `msg:${m.id}`,
+                });
+              }
+            }
+          }
+        }
+
         const confirmedIds = new Set(msgs.map((m) => m.id));
         setPendingMessages((prev) =>
           prev.some((p) => confirmedIds.has(p.id))
@@ -450,6 +503,33 @@ export default function App() {
           setMessagesLoaded(true);
           setChatSyncError(err.message);
         }
+      },
+    );
+
+    let bonusStatusInit = false;
+    let prevBonusStatus = '';
+    const unsubBonusClaim = onSnapshot(
+      doc(db, 'bonus_claims', playerId),
+      (snap) => {
+        if (!active) return;
+        const nextStatus = snap.exists() ? String(snap.data()?.status || '') : '';
+        if (!bonusStatusInit) {
+          bonusStatusInit = true;
+          prevBonusStatus = nextStatus;
+          return;
+        }
+        if (nextStatus && nextStatus !== prevBonusStatus) {
+          prevBonusStatus = nextStatus;
+          if (nextStatus === 'credited' || nextStatus === 'revoked') {
+            void playNotificationSound({
+              role: 'player',
+              eventKey: `bonus_status:${playerId}:${nextStatus}`,
+            });
+          }
+        }
+      },
+      () => {
+        // Non-fatal
       },
     );
 
@@ -474,6 +554,8 @@ export default function App() {
 
     return () => {
       active = false;
+      playerMsgsInitForRef.current = null;
+      knownPlayerMsgIdsRef.current.clear();
       clearTimeout(refreshConfirmId);
       clearInterval(heartbeatId);
       window.removeEventListener('online', onOnline);
@@ -482,6 +564,7 @@ export default function App() {
       sendOfflinePresenceBeacon(playerId);
       unsubConv();
       unsubMsgs();
+      unsubBonusClaim();
     };
   }, [playerId, isPlayerView]);
 
@@ -503,12 +586,20 @@ export default function App() {
     setPendingMessages((prev) => prev.filter((m) => m.id !== msgId));
   }, []);
 
-  const handleOpenChat = (platformContext?: string) => {
-    if (platformContext) {
-      setChatPlatformContext(platformContext);
-    }
-    setChatOpen(true);
-  };
+  const handleOpenChat = useCallback(
+    (platformContext?: string) => {
+      initializePlayerIdentity();
+      if (platformContext) {
+        setChatPlatformContext(platformContext);
+      }
+      setChatOpen(true);
+    },
+    [initializePlayerIdentity],
+  );
+
+  const handleContactAction = useCallback(() => {
+    initializePlayerIdentity();
+  }, [initializePlayerIdentity]);
 
   return (
     <ErrorBoundary>
@@ -517,6 +608,12 @@ export default function App() {
           currentPage={currentPage}
           onNavigate={handleNavigate}
           onOpenChat={() => handleOpenChat()}
+          onContactAction={handleContactAction}
+          onOpenInstallPopup={() => setInstallPopupForceOpen(true)}
+          onOpenBenefits={(tab = 'bonus') => {
+            setBenefitsTab(tab);
+            setBenefitsOpen(true);
+          }}
           unreadCount={conversation?.unreadByPlayer || 0}
         />
 
@@ -526,6 +623,7 @@ export default function App() {
               platforms={platforms}
               onNavigate={handleNavigate}
               onOpenChat={handleOpenChat}
+              onContactAction={handleContactAction}
             />
           )}
           {currentPage === 'platforms' && (
@@ -549,7 +647,11 @@ export default function App() {
           )}
         </main>
 
-        <Footer onNavigate={handleNavigate} onOpenChat={() => handleOpenChat()} />
+        <Footer
+          onNavigate={handleNavigate}
+          onOpenChat={() => handleOpenChat()}
+          onContactAction={handleContactAction}
+        />
 
         <OfflineIndicator />
 
@@ -563,8 +665,9 @@ export default function App() {
             isOpen={chatOpen}
             platformContext={chatPlatformContext}
             syncError={chatSyncError}
-            onOpen={() => setChatOpen(true)}
+            onOpen={() => handleOpenChat()}
             onClose={() => setChatOpen(false)}
+            onEnsurePlayerId={initializePlayerIdentity}
             onClearContext={() => setChatPlatformContext('')}
             onOptimisticMessage={handleOptimisticMessage}
             onRollbackOptimisticMessage={handleRollbackOptimisticMessage}
@@ -579,7 +682,37 @@ export default function App() {
               onEnable: handleEnablePlayerPush,
               onDisable: handleDisablePlayerPush,
             }}
+            onOpenBenefits={(tab = 'bonus') => {
+              setBenefitsTab(tab);
+              setBenefitsOpen(true);
+            }}
           />
+        )}
+
+        {currentPage !== 'admin' && (
+          <>
+            <PlayerInstallPopup
+              config={hubConfig}
+              playerId={playerId}
+              forceOpen={installPopupForceOpen}
+              onCloseForceOpen={() => setInstallPopupForceOpen(false)}
+              onOpenBenefits={() => {
+                setBenefitsTab('bonus');
+                setBenefitsOpen(true);
+              }}
+            />
+            <PlayerBenefitsDrawer
+              isOpen={benefitsOpen}
+              initialTab={benefitsTab}
+              onClose={() => setBenefitsOpen(false)}
+              playerId={playerId}
+              displayName={conversation?.displayName}
+              config={hubConfig}
+              platforms={platforms}
+              onEnsurePlayerId={initializePlayerIdentity}
+              onOpenInstallPopup={() => setInstallPopupForceOpen(true)}
+            />
+          </>
         )}
       </div>
     </ErrorBoundary>

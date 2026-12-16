@@ -9,6 +9,19 @@ import {
   handleNotifyAdmin,
   handleNotifyPlayer,
 } from './api/_lib/pushServer.ts';
+import {
+  handleClaimInstallBonus,
+  handleCreateCashoutRequest,
+  handleListPlayerCashouts,
+  handleRecordInstall,
+} from './api/_lib/hubServer.ts';
+
+function injectAdminHeadLinks(html: string): string {
+  return html
+    .replace('href="/manifest.webmanifest"', 'href="/admin-manifest.webmanifest"')
+    .replace('href="/apple-touch-icon.png"', 'href="/admin-apple-touch-icon.png"')
+    .replace('content="MILON"', 'content="MILON Admin"');
+}
 
 async function startServer() {
   const app = express();
@@ -40,6 +53,27 @@ async function startServer() {
     res.status(status).json(result);
   });
 
+  app.post('/api/install/record', async (req, res) => {
+    const { status, result } = await handleRecordInstall(req.body);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/bonus/claim', async (req, res) => {
+    const { status, result } = await handleClaimInstallBonus(req.body);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/cashout/request', async (req, res) => {
+    const { status, result } = await handleCreateCashoutRequest(req.body);
+    res.status(status).json(result);
+  });
+
+  app.get('/api/cashout/list', async (req, res) => {
+    const playerId = typeof req.query.playerId === 'string' ? req.query.playerId : '';
+    const { status, result } = await handleListPlayerCashouts(playerId);
+    res.status(status).json(result);
+  });
+
   if (isProd) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -48,6 +82,8 @@ async function startServer() {
           if (filePath.endsWith('sw.js')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             res.setHeader('Service-Worker-Allowed', '/');
+          } else if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
           }
         },
       }),
@@ -60,7 +96,12 @@ async function startServer() {
       }
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
+        if (req.path.startsWith('/admin')) {
+          const rawHtml = fs.readFileSync(indexPath, 'utf8');
+          res.type('html').send(injectAdminHeadLinks(rawHtml));
+        } else {
+          res.sendFile(indexPath);
+        }
       } else {
         res.status(404).send('Build output not found.');
       }

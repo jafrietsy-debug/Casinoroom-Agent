@@ -237,7 +237,7 @@ export async function getPushConfigurationStatusAsync(): Promise<{
   }
 }
 
-function getAdminServices(): { app: App; db: Firestore } {
+export function getAdminServices(): { app: App; db: Firestore } {
   const cfg = readAppletConfig();
   let app: App;
 
@@ -283,7 +283,7 @@ function buildMessagePreview(raw: Record<string, unknown>): string {
   return 'New message received';
 }
 
-async function isAuthorizedChatAdmin(db: Firestore, email: string): Promise<boolean> {
+export async function isAuthorizedChatAdmin(db: Firestore, email: string): Promise<boolean> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return false;
   if (normalized === OWNER_EMAIL) return true;
