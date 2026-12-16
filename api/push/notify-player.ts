@@ -27,7 +27,20 @@ export default async function handler(
     const body = await readJsonBody(req);
     const authHeader =
       typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-    const { status, result } = await handleNotifyPlayer(authHeader, body);
+    const hdrOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const fwdHost =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : typeof req.headers.host === 'string'
+          ? req.headers.host
+          : undefined;
+    const reqOrigin =
+      hdrOrigin?.startsWith('https://')
+        ? hdrOrigin
+        : fwdHost
+          ? `https://${fwdHost}`
+          : undefined;
+    const { status, result } = await handleNotifyPlayer(authHeader, body, reqOrigin);
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(result));

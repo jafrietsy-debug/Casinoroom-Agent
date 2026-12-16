@@ -329,6 +329,26 @@ async function claimReceiptLock(
   }
 }
 
+const DEFAULT_PUBLIC_ORIGIN = 'https://www.milongaminghub.online';
+
+function resolveHttpsOrigin(candidate?: string): string {
+  const rawList = [candidate, process.env.APP_URL, DEFAULT_PUBLIC_ORIGIN];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'string') continue;
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+      if (parsed.protocol === 'https:' && parsed.hostname) {
+        return parsed.origin;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return DEFAULT_PUBLIC_ORIGIN;
+}
+
 async function sendMulticastAndPrune(
   app: App,
   db: Firestore,
@@ -340,6 +360,9 @@ async function sendMulticastAndPrune(
     playerId: string;
     messageId: string;
     url: string;
+    icon?: string;
+    badge?: string;
+    origin?: string;
   },
 ): Promise<{ sentCount: number; failedCount: number; removedInvalidCount: number }> {
   const tokenToDocIds = new Map<string, string[]>();
@@ -358,6 +381,16 @@ async function sendMulticastAndPrune(
 
   const messaging = getMessaging(app);
   const tag = `milon-msg-${payload.messageId}`;
+  const nowTs = Date.now();
+  const icon =
+    payload.icon || (payload.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png');
+  const badge =
+    payload.badge || (payload.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png');
+  const httpsOrigin = resolveHttpsOrigin(payload.origin);
+  const absoluteUrl = new URL(payload.url, httpsOrigin).href;
+  const absoluteIcon = new URL(icon, httpsOrigin).href;
+  const absoluteBadge = new URL(badge, httpsOrigin).href;
+
   const response = await messaging.sendEachForMulticast({
     tokens,
     data: {
@@ -368,17 +401,26 @@ async function sendMulticastAndPrune(
       messageId: payload.messageId,
       url: payload.url,
       tag,
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
-      timestamp: String(Date.now()),
+      icon,
+      badge,
+      timestamp: String(nowTs),
     },
     webpush: {
       headers: {
         Urgency: 'high',
         TTL: '86400',
       },
+      notification: {
+        title: payload.title,
+        body: payload.body,
+        icon: absoluteIcon,
+        badge: absoluteBadge,
+        tag,
+        renotify: true,
+        timestamp: nowTs,
+      },
       fcmOptions: {
-        link: payload.url,
+        link: absoluteUrl,
       },
     },
   });
@@ -435,7 +477,10 @@ function classifyServerError(err: unknown): { status: number; result: PushDispat
   };
 }
 
-export async function handleNotifyAdmin(body: unknown): Promise<{
+export async function handleNotifyAdmin(
+  body: unknown,
+  requestOrigin?: string,
+): Promise<{
   status: number;
   result: PushDispatchResult;
 }> {
@@ -531,10 +576,15 @@ export async function handleNotifyAdmin(body: unknown): Promise<{
 
     const authorizedDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
     const revokedDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+    const authCache = new Map<string, boolean>();
 
     for (const d of subSnap.docs) {
-      const adminEmail = String(d.get('adminEmail') || '');
-      const allowed = await isAuthorizedChatAdmin(db, adminEmail);
+      const adminEmail = String(d.get('adminEmail') || '').trim().toLowerCase();
+      let allowed = authCache.get(adminEmail);
+      if (allowed === undefined) {
+        allowed = await isAuthorizedChatAdmin(db, adminEmail);
+        authCache.set(adminEmail, allowed);
+      }
       if (allowed) {
         authorizedDocs.push(d);
       } else {
@@ -558,12 +608,15 @@ export async function handleNotifyAdmin(body: unknown): Promise<{
     const preview = buildMessagePreview(msgData);
 
     const dispatch = await sendMulticastAndPrune(app, db, authorizedDocs, {
-      title: `New message from ${playerName}`,
-      body: preview,
+      title: 'MILON Gaming Hub Admin – You have received a new player message.',
+      body: `${playerName}: ${preview}`.slice(0, 180),
       role: 'admin',
       playerId,
       messageId,
       url: `/admin?playerId=${encodeURIComponent(playerId)}`,
+      icon: '/admin-pwa-192x192.png',
+      badge: '/admin-pwa-192x192.png',
+      origin: requestOrigin,
     });
 
     await db
@@ -587,6 +640,7 @@ export async function handleNotifyAdmin(body: unknown): Promise<{
 export async function handleNotifyPlayer(
   authHeader: string | undefined,
   body: unknown,
+  requestOrigin?: string,
 ): Promise<{ status: number; result: PushDispatchResult }> {
   const bearerMatch = authHeader?.match(/^Bearer\s+(.+)$/i);
   const idToken = bearerMatch?.[1]?.trim();
@@ -715,12 +769,15 @@ export async function handleNotifyPlayer(
 
     const preview = buildMessagePreview(msgData);
     const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
-      title: 'MILON Gaming Hub',
+      title: 'MILON Gaming Hub – You have received a new message from Admin.',
       body: preview,
       role: 'player',
       playerId,
       messageId,
       url: `/?openChat=1&playerId=${encodeURIComponent(playerId)}`,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      origin: requestOrigin,
     });
 
     await db
@@ -743,6 +800,7 @@ export async function handleNotifyPlayer(
 
 export async function handleAdminTestPush(
   authHeader: string | undefined,
+  requestOrigin?: string,
 ): Promise<{ status: number; result: PushDispatchResult }> {
   const bearerMatch = authHeader?.match(/^Bearer\s+(.+)$/i);
   const idToken = bearerMatch?.[1]?.trim();
@@ -816,12 +874,15 @@ export async function handleAdminTestPush(
 
     const testId = `test_${Date.now()}`;
     const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
-      title: 'MILON Push Test',
-      body: 'Admin & Player Live Chat notifications are working on this device.',
+      title: 'MILON Gaming Hub Admin – Test Notification',
+      body: 'Background Admin notifications are active on this device.',
       role: 'admin',
       playerId: '',
       messageId: testId,
       url: '/admin',
+      icon: '/admin-pwa-192x192.png',
+      badge: '/admin-pwa-192x192.png',
+      origin: requestOrigin,
     });
 
     if (dispatch.sentCount === 0 && dispatch.failedCount > 0) {

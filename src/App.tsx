@@ -33,6 +33,7 @@ import {
   disablePushNotifications,
   enablePushNotifications,
   getBrowserPermissionState,
+  markPushPermissionRevokedInFirestore,
   subscribeForegroundPushMessages,
   syncPushTokenIfGranted,
   type PushEnableResult,
@@ -205,12 +206,22 @@ export default function App() {
       if (playerId && cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
         const synced = await syncPushTokenIfGranted({ role: 'player', playerId });
         if (active) setPlayerPushEnabled(synced.enabled);
-      } else if (active) {
-        setPlayerPushEnabled(false);
+      } else {
+        if (playerId && cap.permission === 'denied') {
+          void markPushPermissionRevokedInFirestore({ role: 'player', playerId });
+        }
+        if (active) setPlayerPushEnabled(false);
       }
     };
 
     void refreshPushState();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPushState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     const unsubForeground = subscribeForegroundPushMessages({
       role: 'player',
@@ -218,10 +229,14 @@ export default function App() {
         chatOpenRef.current &&
         document.visibilityState === 'visible' &&
         document.hasFocus(),
+      onSubscriptionChanged: () => {
+        void refreshPushState();
+      },
     });
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       unsubForeground();
     };
   }, [isPlayerView, playerId]);

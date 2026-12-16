@@ -36,20 +36,39 @@ async function startServer() {
     res.json(status);
   });
 
+  const getRequestOrigin = (req: express.Request): string | undefined => {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (originHeader.startsWith('https://')) return originHeader;
+    const host =
+      (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+      req.headers.host ||
+      '';
+    const proto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : req.protocol;
+    if (host && proto === 'https') return `https://${host}`;
+    return undefined;
+  };
+
   app.post('/api/push/notify-admin', async (req, res) => {
-    const { status, result } = await handleNotifyAdmin(req.body);
+    const { status, result } = await handleNotifyAdmin(req.body, getRequestOrigin(req));
     res.status(status).json(result);
   });
 
   app.post('/api/push/notify-player', async (req, res) => {
     const authHeader = req.headers.authorization;
-    const { status, result } = await handleNotifyPlayer(authHeader, req.body);
+    const { status, result } = await handleNotifyPlayer(
+      authHeader,
+      req.body,
+      getRequestOrigin(req),
+    );
     res.status(status).json(result);
   });
 
   app.post('/api/push/test', async (req, res) => {
     const authHeader = req.headers.authorization;
-    const { status, result } = await handleAdminTestPush(authHeader);
+    const { status, result } = await handleAdminTestPush(authHeader, getRequestOrigin(req));
     res.status(status).json(result);
   });
 

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -26,7 +27,7 @@ import {
   isIOSDevice,
   isStandaloneMode,
 } from './pwaService';
-import { playNotificationSound } from './notificationSoundService';
+import { playNotificationSound, writeSwRolePushPrefs } from './notificationSoundService';
 
 export type PushRole = 'admin' | 'player';
 
@@ -117,6 +118,64 @@ export function setLocalPushPreference(role: PushRole, state: 'enabled' | 'disab
   } catch {
     // Ignore storage errors
   }
+}
+
+const HIDE_PREVIEW_PREFIX = 'milon_notif_hide_preview_';
+const privacyListeners = new Set<() => void>();
+
+export function isMessagePreviewHidden(role: PushRole): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const val = window.localStorage.getItem(`${HIDE_PREVIEW_PREFIX}${role}`);
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setMessagePreviewHidden(role: PushRole, hidden: boolean): void {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(`${HIDE_PREVIEW_PREFIX}${role}`, hidden ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    void writeSwRolePushPrefs(role, { hidePreview: hidden });
+  }
+  privacyListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // Ignore listener error
+    }
+  });
+}
+
+export function usePushPrivacyState(role: PushRole) {
+  const [hidePreview, setHideState] = useState<boolean>(() => isMessagePreviewHidden(role));
+
+  useEffect(() => {
+    const sync = () => setHideState(isMessagePreviewHidden(role));
+    sync();
+    void writeSwRolePushPrefs(role);
+    privacyListeners.add(sync);
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === `${HIDE_PREVIEW_PREFIX}${role}`) sync();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      privacyListeners.delete(sync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [role]);
+
+  const toggleHidePreview = (next?: boolean) => {
+    const target = typeof next === 'boolean' ? next : !isMessagePreviewHidden(role);
+    setMessagePreviewHidden(role, target);
+  };
+
+  return { hidePreview, toggleHidePreview };
 }
 
 const VAPID_USED_STORAGE_KEY = 'milon_push_vapid_used';
@@ -421,6 +480,7 @@ export async function enablePushNotifications(params: {
       enabled: true,
     });
     setLocalPushPreference(params.role, 'enabled');
+    void writeSwRolePushPrefs(params.role);
 
     return {
       ok: true,
@@ -438,12 +498,16 @@ export async function enablePushNotifications(params: {
   }
 }
 
+const TOKEN_REFRESH_AGE_MS = 6 * 60 * 60 * 1000;
+
 export async function syncPushTokenIfGranted(params: {
   role: PushRole;
   playerId?: string;
   adminUid?: string;
   adminEmail?: string;
 }): Promise<{ enabled: boolean; subscriptionId?: string }> {
+  void writeSwRolePushPrefs(params.role);
+
   if (getLocalPushPreference(params.role) === 'disabled') {
     return { enabled: false };
   }
@@ -474,7 +538,12 @@ export async function syncPushTokenIfGranted(params: {
     if (!token || token.length < 20) return { enabled: false };
 
     const storedToken = existing.exists() ? String(existing.data()?.token || '') : '';
-    if (!existing.exists() || storedToken !== token) {
+    const updatedAtRaw = existing.exists() ? existing.data()?.updatedAt : null;
+    const updatedAtMs =
+      updatedAtRaw instanceof Timestamp ? updatedAtRaw.toMillis() : 0;
+    const isStale = !updatedAtMs || Date.now() - updatedAtMs > TOKEN_REFRESH_AGE_MS;
+
+    if (!existing.exists() || storedToken !== token || existing.data()?.enabled !== true || isStale) {
       await upsertSubscriptionDoc({
         subscriptionId,
         role: params.role,
@@ -506,6 +575,29 @@ export async function disablePushNotifications(params: {
     const ref = doc(db, PUSH_SUBSCRIPTIONS_COL, subscriptionId);
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      await updateDoc(ref, {
+        enabled: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal if offline
+  }
+}
+
+export async function markPushPermissionRevokedInFirestore(params: {
+  role: PushRole;
+  playerId?: string;
+  adminUid?: string;
+}): Promise<void> {
+  const ownerId = params.role === 'admin' ? params.adminUid || '' : params.playerId || '';
+  if (!ownerId) return;
+
+  const subscriptionId = buildPushSubscriptionId(params.role, ownerId);
+  try {
+    const ref = doc(db, PUSH_SUBSCRIPTIONS_COL, subscriptionId);
+    const snap = await getDoc(ref);
+    if (snap.exists() && snap.data()?.enabled === true) {
       await updateDoc(ref, {
         enabled: false,
         updatedAt: serverTimestamp(),
@@ -571,6 +663,7 @@ export async function removeAdminPushDevice(subscriptionId: string): Promise<voi
 export function subscribeForegroundPushMessages(params: {
   role: PushRole;
   shouldSuppressNotification: (data: Record<string, string>) => boolean;
+  onSubscriptionChanged?: () => void;
 }): () => void {
   let unsubFcm: (() => void) | null = null;
   let active = true;
@@ -598,6 +691,7 @@ export function subscribeForegroundPushMessages(params: {
       scopeCooldownMs: 3500,
     });
 
+    if (data.swAlreadyNotified === 'true') return;
     if (getBrowserPermissionState() !== 'granted') return;
     if (getLocalPushPreference(params.role) === 'disabled') return;
     if (params.shouldSuppressNotification(data)) return;
@@ -610,25 +704,39 @@ export function subscribeForegroundPushMessages(params: {
     const swReg = await getReadyServiceWorkerRegistration();
     if (!swReg) return;
 
+    const defaultIcon =
+      params.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
     const title =
       data.title ||
       fallbackTitle ||
-      (params.role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub');
-    const body =
+      (params.role === 'admin'
+        ? 'MILON Gaming Hub Admin – You have received a new player message.'
+        : 'MILON Gaming Hub – You have received a new message from Admin.');
+    const rawBody =
       data.body || fallbackBody || 'You have a new Live Chat message.';
+    const body = isMessagePreviewHidden(params.role)
+      ? params.role === 'admin'
+        ? 'New player message received. Tap to open Admin Panel.'
+        : 'New message from Admin. Tap to open Live Chat.'
+      : rawBody;
+    const parsedTs = Number(data.timestamp);
+    const timestamp = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
 
-    await swReg.showNotification(title, {
+    const options: NotificationOptions & { timestamp?: number } = {
       body,
-      icon: data.icon || '/pwa-192x192.png',
-      badge: data.badge || '/pwa-192x192.png',
+      icon: data.icon || defaultIcon,
+      badge: data.badge || defaultIcon,
       tag,
+      timestamp,
       data: {
         url: data.url || (params.role === 'admin' ? '/admin' : '/?openChat=1'),
         role: params.role,
         playerId: data.playerId || '',
         messageId: data.messageId || '',
       },
-    });
+    };
+
+    await swReg.showNotification(title, options);
   };
 
   isSupported()
@@ -649,6 +757,10 @@ export function subscribeForegroundPushMessages(params: {
   const onSwMessage = (event: MessageEvent) => {
     const msg = event.data;
     if (!msg) return;
+    if (msg.type === 'MILON_PUSH_SUB_CHANGED') {
+      params.onSubscriptionChanged?.();
+      return;
+    }
     if (msg.type === 'MILON_PLAY_SOUND') {
       if (msg.role && msg.role !== params.role) return;
       const evKey = typeof msg.eventKey === 'string' && msg.eventKey ? msg.eventKey : `sw:${Date.now()}`;
@@ -681,19 +793,44 @@ export function subscribeForegroundPushMessages(params: {
   };
 }
 
-export async function triggerAdminPushForPlayerMessage(
-  playerId: string,
-  messageId: string,
+async function postPushWithKeepaliveAndRetry(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
 ): Promise<void> {
   try {
-    await fetch('/api/push/notify-admin', {
+    const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playerId, messageId }),
+      keepalive: true,
+      headers,
+      body,
+    });
+    if (res.ok || res.status < 500) return;
+  } catch {
+    // Retry once below if page remains open
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  try {
+    await fetch(url, {
+      method: 'POST',
+      keepalive: true,
+      headers,
+      body,
     });
   } catch {
     // Non-fatal: Firestore chat message is already saved
   }
+}
+
+export async function triggerAdminPushForPlayerMessage(
+  playerId: string,
+  messageId: string,
+): Promise<void> {
+  await postPushWithKeepaliveAndRetry(
+    '/api/push/notify-admin',
+    { 'Content-Type': 'application/json' },
+    JSON.stringify({ playerId, messageId }),
+  );
 }
 
 export async function triggerPlayerPushForAdminReply(
@@ -704,14 +841,14 @@ export async function triggerPlayerPushForAdminReply(
     const user = auth.currentUser;
     if (!user) return;
     const idToken = await user.getIdToken();
-    await fetch('/api/push/notify-player', {
-      method: 'POST',
-      headers: {
+    await postPushWithKeepaliveAndRetry(
+      '/api/push/notify-player',
+      {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
-      body: JSON.stringify({ playerId, messageId }),
-    });
+      JSON.stringify({ playerId, messageId }),
+    );
   } catch {
     // Non-fatal: Firestore reply is already saved
   }

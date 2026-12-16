@@ -112,6 +112,7 @@ import {
   enablePushNotifications,
   fetchPushServerStatus,
   getBrowserPermissionState,
+  markPushPermissionRevokedInFirestore,
   removeAdminPushDevice,
   subscribeAdminPushDevices,
   subscribeForegroundPushMessages,
@@ -594,12 +595,25 @@ export function AdminDashboard({
           adminEmail: adminSession.email,
         });
         if (active) setAdminPushEnabled(synced.enabled);
-      } else if (active) {
-        setAdminPushEnabled(false);
+      } else {
+        if (cap.permission === 'denied') {
+          void markPushPermissionRevokedInFirestore({
+            role: 'admin',
+            adminUid: user.uid,
+          });
+        }
+        if (active) setAdminPushEnabled(false);
       }
     };
 
     void refreshAdminPush();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAdminPush();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     const unsubDevices = subscribeAdminPushDevices(user.uid, (devices) => {
       if (active) setAdminPushDevices(devices);
@@ -613,10 +627,14 @@ export function AdminDashboard({
         selectedPlayerIdRef.current === data.playerId &&
         document.visibilityState === 'visible' &&
         document.hasFocus(),
+      onSubscriptionChanged: () => {
+        void refreshAdminPush();
+      },
     });
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       unsubDevices();
       unsubForeground();
     };

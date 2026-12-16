@@ -79,16 +79,53 @@ interface PushDataPayload {
   tag?: string;
   icon?: string;
   badge?: string;
+  timestamp?: string;
 }
 
-function showMilonNotification(
+interface SwRolePushPrefs {
+  hidePreview: boolean;
+  soundEnabled: boolean;
+}
+
+const PREFS_CACHE_NAME = 'milon-prefs-v1';
+
+async function readRolePushPrefs(role: 'admin' | 'player'): Promise<SwRolePushPrefs> {
+  try {
+    const cache = await caches.open(PREFS_CACHE_NAME);
+    const res = await cache.match(`/__milon_push_prefs_${role}`);
+    if (!res) return { hidePreview: false, soundEnabled: true };
+    const json = (await res.json()) as Partial<SwRolePushPrefs>;
+    return {
+      hidePreview: Boolean(json.hidePreview),
+      soundEnabled: json.soundEnabled !== false,
+    };
+  } catch {
+    return { hidePreview: false, soundEnabled: true };
+  }
+}
+
+function isAppleMobileWorker(): boolean {
+  const ua = typeof self.navigator?.userAgent === 'string' ? self.navigator.userAgent : '';
+  return /iPhone|iPad|iPod/i.test(ua);
+}
+
+async function showMilonNotification(
   data: PushDataPayload,
   fallbackNotification?: { title?: string; body?: string },
 ): Promise<void> {
   const role: 'admin' | 'player' = data.role === 'admin' ? 'admin' : 'player';
-  const defaultTitle = role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub';
+  const prefs = await readRolePushPrefs(role);
+  const defaultTitle =
+    role === 'admin'
+      ? 'MILON Gaming Hub Admin – You have received a new player message.'
+      : 'MILON Gaming Hub – You have received a new message from Admin.';
   const title = data.title || fallbackNotification?.title || defaultTitle;
-  const body = data.body || fallbackNotification?.body || 'You have a new Live Chat message.';
+  const rawBody = data.body || fallbackNotification?.body || 'You have a new Live Chat message.';
+  const body = prefs.hidePreview
+    ? role === 'admin'
+      ? 'New player message received. Tap to open Admin Panel.'
+      : 'New message from Admin. Tap to open Live Chat.'
+    : rawBody;
   const tag =
     data.tag || (data.messageId ? `milon-msg-${data.messageId}` : `milon-chat-${Date.now()}`);
   const targetUrl =
@@ -96,13 +133,22 @@ function showMilonNotification(
     (role === 'admin'
       ? `/admin${data.playerId ? `?playerId=${encodeURIComponent(data.playerId)}` : ''}`
       : `/?openChat=1${data.playerId ? `&playerId=${encodeURIComponent(data.playerId)}` : ''}`);
+  const defaultIcon = role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
+  const parsedTs = Number(data.timestamp);
+  const timestamp = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
 
-  const options: NotificationOptions & { renotify?: boolean } = {
+  const options: NotificationOptions & {
+    renotify?: boolean;
+    timestamp?: number;
+    actions?: Array<{ action: string; title: string }>;
+  } = {
     body,
-    icon: data.icon || '/pwa-192x192.png',
-    badge: data.badge || '/pwa-192x192.png',
+    icon: data.icon || defaultIcon,
+    badge: data.badge || defaultIcon,
     tag,
     renotify: true,
+    timestamp,
+    actions: [{ action: 'open_chat', title: 'Open Chat' }],
     data: {
       url: targetUrl,
       role,
@@ -111,7 +157,22 @@ function showMilonNotification(
     },
   };
 
-  return self.registration.showNotification(title, options);
+  if (!prefs.soundEnabled) {
+    options.silent = true;
+  }
+
+  try {
+    return await self.registration.showNotification(title, options);
+  } catch {
+    return self.registration.showNotification(title, {
+      body,
+      icon: data.icon || defaultIcon,
+      badge: data.badge || defaultIcon,
+      tag,
+      silent: !prefs.soundEnabled,
+      data: options.data,
+    });
+  }
 }
 
 // Register deterministic push listener BEFORE Firebase SW messaging so notifications are
@@ -131,14 +192,18 @@ self.addEventListener('push', (event) => {
   }
 
   const data = (parsed?.data || {}) as PushDataPayload;
-  if (!data.role && !data.messageId && !data.title) {
+  if (!data.role && !data.messageId && !data.title && !parsed?.notification?.title) {
     return;
   }
 
   event.stopImmediatePropagation();
 
   const role: 'admin' | 'player' = data.role === 'admin' ? 'admin' : 'player';
-  const defaultTitle = role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub';
+  const defaultTitle =
+    role === 'admin'
+      ? 'MILON Gaming Hub Admin – You have received a new player message.'
+      : 'MILON Gaming Hub – You have received a new message from Admin.';
+  const defaultIcon = role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
   const title = data.title || parsed?.notification?.title || defaultTitle;
   const body = data.body || parsed?.notification?.body || 'You have a new Live Chat message.';
   const tag =
@@ -169,6 +234,7 @@ self.addEventListener('push', (event) => {
         }
       });
 
+      const isIosWorker = isAppleMobileWorker();
       if (focusedMatchingClient) {
         focusedMatchingClient.postMessage({
           type: 'MILON_FOREGROUND_PUSH',
@@ -176,33 +242,41 @@ self.addEventListener('push', (event) => {
             ...data,
             title,
             body,
+            icon: data.icon || defaultIcon,
+            badge: data.badge || defaultIcon,
             url: targetUrl,
             role,
             tag,
+            swAlreadyNotified: isIosWorker ? 'true' : 'false',
           },
         });
-        return;
+        // Apple Safari iOS/iPadOS revokes push subscriptions if push events skip showNotification
+        if (!isIosWorker) {
+          return;
+        }
       }
 
       const eventKey = data.messageId ? `msg:${data.messageId}` : `push:${tag}`;
-      for (const client of windowClients) {
-        try {
-          const clientUrl = new URL(client.url);
-          if (clientUrl.origin !== self.location.origin) continue;
-          const matchesRole =
-            role === 'admin'
-              ? clientUrl.pathname.startsWith('/admin')
-              : !clientUrl.pathname.startsWith('/admin');
-          if (matchesRole) {
-            client.postMessage({
-              type: 'MILON_PLAY_SOUND',
-              role,
-              eventKey,
-              playerId: data.playerId || '',
-            });
+      if (!focusedMatchingClient) {
+        for (const client of windowClients) {
+          try {
+            const clientUrl = new URL(client.url);
+            if (clientUrl.origin !== self.location.origin) continue;
+            const matchesRole =
+              role === 'admin'
+                ? clientUrl.pathname.startsWith('/admin')
+                : !clientUrl.pathname.startsWith('/admin');
+            if (matchesRole) {
+              client.postMessage({
+                type: 'MILON_PLAY_SOUND',
+                role,
+                eventKey,
+                playerId: data.playerId || '',
+              });
+            }
+          } catch {
+            // Ignore malformed client URL
           }
-        } catch {
-          // Ignore malformed client URL
         }
       }
 
@@ -211,12 +285,43 @@ self.addEventListener('push', (event) => {
           ...data,
           title,
           body,
+          icon: data.icon || defaultIcon,
+          badge: data.badge || defaultIcon,
           url: targetUrl,
           role,
           tag,
         },
         parsed?.notification,
       );
+    })(),
+  );
+});
+
+// Automatically refresh rotated browser push subscriptions when possible and notify active windows
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const subEvent = event as ExtendableEvent & {
+    oldSubscription?: PushSubscription;
+  };
+  subEvent.waitUntil(
+    (async () => {
+      try {
+        const appKey = subEvent.oldSubscription?.options?.applicationServerKey;
+        if (appKey) {
+          await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appKey,
+          });
+        }
+      } catch {
+        // Active client sync will re-acquire the FCM token on next open
+      }
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      for (const client of windowClients) {
+        client.postMessage({ type: 'MILON_PUSH_SUB_CHANGED' });
+      }
     })(),
   );
 });

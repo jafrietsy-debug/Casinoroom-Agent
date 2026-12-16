@@ -1,5 +1,9 @@
-import { Bell, BellOff, BellRing, CheckCircle2, Loader2, ShieldAlert, Smartphone, Trash2, Volume2, VolumeX } from 'lucide-react';
-import type { PushDeviceRecord, PushEnableResult } from '../services/pushNotificationService';
+import { Bell, BellOff, BellRing, CheckCircle2, Eye, EyeOff, Loader2, ShieldAlert, Smartphone, Trash2, Volume2, VolumeX } from 'lucide-react';
+import {
+  usePushPrivacyState,
+  type PushDeviceRecord,
+  type PushEnableResult,
+} from '../services/pushNotificationService';
 import { useNotificationSoundState } from '../services/notificationSoundService';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -48,6 +52,7 @@ export function PushNotificationSettingsPanel({
   const activeCount = adminDevices?.filter((d) => d.enabled).length || 0;
   const { soundEnabled, soundBlockedByAutoplay, toggleSound, testSound } =
     useNotificationSoundState(role);
+  const { hidePreview, toggleHidePreview } = usePushPrivacyState(role);
 
   return (
     <div className="rounded-2xl bg-[#0C0919] border border-[#A855F7]/35 p-3.5 sm:p-4 space-y-3 text-xs shadow-xl">
@@ -119,7 +124,7 @@ export function PushNotificationSettingsPanel({
             <span>Browser Notifications Are Blocked</span>
           </div>
           <p className="leading-relaxed">
-            You previously blocked notifications for this site. To turn them back on, click the site settings / lock icon next to the address bar, change <strong className="text-white">Notifications</strong> to <strong className="text-white">Allow</strong>, and reload the page.
+            You previously blocked notifications for this site. To turn them back on, open your browser or device site settings (lock icon next to the address bar on desktop/Android, or Settings &rarr; Notifications &rarr; MILON on iPhone/iPad), set <strong className="text-white">Notifications</strong> to <strong className="text-white">Allow</strong>, and reload the page.
           </p>
         </div>
       )}
@@ -270,6 +275,38 @@ export function PushNotificationSettingsPanel({
             </button>
           </div>
         )}
+
+        {/* Lock-Screen Privacy Preview Toggle */}
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#07050E] border border-white/10">
+          <div className="flex items-center gap-2 min-w-0">
+            {hidePreview ? (
+              <EyeOff className="w-4 h-4 text-[#A5A0BD] shrink-0" />
+            ) : (
+              <Eye className="w-4 h-4 text-[#FFD24A] shrink-0" />
+            )}
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-white truncate">Lock-Screen Preview</p>
+              <p className="text-[10px] text-[#8F8BA6] truncate">
+                {hidePreview
+                  ? 'Hidden (shows generic alert only)'
+                  : 'Visible (shows short message preview)'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!hidePreview}
+            onClick={() => toggleHidePreview(!hidePreview)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-colors shrink-0 cursor-pointer ${
+              !hidePreview
+                ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#86EFAC]'
+                : 'bg-white/5 border-white/15 text-[#9B9EB2]'
+            }`}
+          >
+            {hidePreview ? 'HIDDEN' : 'SHOW'}
+          </button>
+        </div>
       </div>
 
       {/* Multi-device registered list for Admin */}

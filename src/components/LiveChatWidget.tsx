@@ -575,7 +575,6 @@ export function LiveChatWidget({
             pushSettings &&
             !pushSettings.enabled &&
             !pushNudgeDismissed &&
-            messages.length > 0 &&
             ((pushSettings.supported && pushSettings.hasVapidKey && pushSettings.permission !== 'denied') ||
               pushSettings.requiresIosHomeScreen) && (
               <div className="px-3.5 py-2 bg-[#120D24] border-b border-[#FFD24A]/25 flex items-center justify-between gap-2 shrink-0">

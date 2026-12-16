@@ -114,6 +114,33 @@ export function isNotificationSoundEnabled(role: PushRole): boolean {
   }
 }
 
+const PREFS_CACHE_NAME = 'milon-prefs-v1';
+const HIDE_PREVIEW_PREFIX = 'milon_notif_hide_preview_';
+
+export async function writeSwRolePushPrefs(
+  role: PushRole,
+  overrides?: { soundEnabled?: boolean; hidePreview?: boolean },
+): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const soundEnabled = overrides?.soundEnabled ?? isNotificationSoundEnabled(role);
+    let hidePreview = overrides?.hidePreview;
+    if (hidePreview === undefined) {
+      const raw = window.localStorage.getItem(`${HIDE_PREVIEW_PREFIX}${role}`);
+      hidePreview = raw === '1' || raw === 'true';
+    }
+    const cache = await caches.open(PREFS_CACHE_NAME);
+    await cache.put(
+      `/__milon_push_prefs_${role}`,
+      new Response(JSON.stringify({ soundEnabled, hidePreview }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  } catch {
+    // Non-fatal if Cache API unavailable
+  }
+}
+
 export function setNotificationSoundEnabled(role: PushRole, enabled: boolean): void {
   if (typeof window !== 'undefined') {
     try {
@@ -121,6 +148,7 @@ export function setNotificationSoundEnabled(role: PushRole, enabled: boolean): v
     } catch {
       // Ignore storage errors
     }
+    void writeSwRolePushPrefs(role, { soundEnabled: enabled });
   }
   if (!enabled) {
     blockedByAutoplay = false;
