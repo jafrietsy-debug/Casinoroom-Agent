@@ -18,6 +18,8 @@ interface PushNotificationSettingsPanelProps {
   onEnable: () => Promise<PushEnableResult | void> | void;
   onDisable: () => Promise<void> | void;
   onRemoveDevice?: (subId: string) => Promise<void> | void;
+  onTestPush?: () => Promise<void> | void;
+  testingPush?: boolean;
   onClose?: () => void;
 }
 
@@ -37,6 +39,8 @@ export function PushNotificationSettingsPanel({
   onEnable,
   onDisable,
   onRemoveDevice,
+  onTestPush,
+  testingPush,
   onClose,
 }: PushNotificationSettingsPanelProps) {
   const isDenied = permission === 'denied';
@@ -161,7 +165,7 @@ export function PushNotificationSettingsPanel({
             </span>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || testingPush}
               onClick={() => {
                 void onDisable();
               }}
@@ -170,6 +174,23 @@ export function PushNotificationSettingsPanel({
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BellOff className="w-3.5 h-3.5" />}
               <span>Disable on This Device</span>
             </button>
+            {role === 'admin' && onTestPush && (
+              <button
+                type="button"
+                disabled={busy || testingPush}
+                onClick={() => {
+                  void onTestPush();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#A855F7]/20 hover:bg-[#A855F7]/30 border border-[#A855F7]/45 text-xs font-semibold text-[#E9D5FF] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {testingPush ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <BellRing className="w-3.5 h-3.5" />
+                )}
+                <span>Send Test Alert</span>
+              </button>
+            )}
           </>
         ) : (
           <button

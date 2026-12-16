@@ -5,6 +5,7 @@ import http from 'http';
 import path from 'path';
 import {
   getPushConfigurationStatusAsync,
+  handleAdminTestPush,
   handleNotifyAdmin,
   handleNotifyPlayer,
 } from './api/_lib/pushServer.ts';
@@ -30,6 +31,12 @@ async function startServer() {
   app.post('/api/push/notify-player', async (req, res) => {
     const authHeader = req.headers.authorization;
     const { status, result } = await handleNotifyPlayer(authHeader, req.body);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const { status, result } = await handleAdminTestPush(authHeader);
     res.status(status).json(result);
   });
 

@@ -63,10 +63,6 @@ if (
   );
 }
 
-// Initialize Firebase Cloud Messaging in the root Service Worker (works on Chrome, Edge, Android, & iOS 16.4+ PWA)
-const firebaseApp = initializeApp(firebaseConfig);
-const messaging = getMessaging(firebaseApp);
-
 interface PushDataPayload {
   title?: string;
   body?: string;
@@ -79,13 +75,16 @@ interface PushDataPayload {
   badge?: string;
 }
 
-onBackgroundMessage(messaging, (payload) => {
-  const data = (payload.data || {}) as PushDataPayload;
-  const role = data.role === 'admin' ? 'admin' : 'player';
+function showMilonNotification(
+  data: PushDataPayload,
+  fallbackNotification?: { title?: string; body?: string },
+): Promise<void> {
+  const role: 'admin' | 'player' = data.role === 'admin' ? 'admin' : 'player';
   const defaultTitle = role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub';
-  const title = data.title || payload.notification?.title || defaultTitle;
-  const body = data.body || payload.notification?.body || 'You have a new Live Chat message.';
-  const tag = data.tag || (data.messageId ? `milon-msg-${data.messageId}` : `milon-chat-${Date.now()}`);
+  const title = data.title || fallbackNotification?.title || defaultTitle;
+  const body = data.body || fallbackNotification?.body || 'You have a new Live Chat message.';
+  const tag =
+    data.tag || (data.messageId ? `milon-msg-${data.messageId}` : `milon-chat-${Date.now()}`);
   const targetUrl =
     data.url ||
     (role === 'admin'
@@ -107,6 +106,100 @@ onBackgroundMessage(messaging, (payload) => {
   };
 
   return self.registration.showNotification(title, options);
+}
+
+// Register deterministic push listener BEFORE Firebase SW messaging so notifications are
+// never suppressed simply because an unrelated tab (or unfocused browser window) is open.
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+
+  let parsed: { data?: PushDataPayload; notification?: { title?: string; body?: string } } | null =
+    null;
+  try {
+    parsed = event.data.json() as {
+      data?: PushDataPayload;
+      notification?: { title?: string; body?: string };
+    };
+  } catch {
+    return;
+  }
+
+  const data = (parsed?.data || {}) as PushDataPayload;
+  if (!data.role && !data.messageId && !data.title) {
+    return;
+  }
+
+  event.stopImmediatePropagation();
+
+  const role: 'admin' | 'player' = data.role === 'admin' ? 'admin' : 'player';
+  const defaultTitle = role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub';
+  const title = data.title || parsed?.notification?.title || defaultTitle;
+  const body = data.body || parsed?.notification?.body || 'You have a new Live Chat message.';
+  const tag =
+    data.tag || (data.messageId ? `milon-msg-${data.messageId}` : `milon-chat-${Date.now()}`);
+  const targetUrl =
+    data.url ||
+    (role === 'admin'
+      ? `/admin${data.playerId ? `?playerId=${encodeURIComponent(data.playerId)}` : ''}`
+      : `/?openChat=1${data.playerId ? `&playerId=${encodeURIComponent(data.playerId)}` : ''}`);
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
+      const focusedMatchingClient = windowClients.find((client) => {
+        try {
+          const clientUrl = new URL(client.url);
+          if (clientUrl.origin !== self.location.origin) return false;
+          if (client.visibilityState !== 'visible' || !client.focused) return false;
+          return role === 'admin'
+            ? clientUrl.pathname.startsWith('/admin')
+            : !clientUrl.pathname.startsWith('/admin');
+        } catch {
+          return false;
+        }
+      });
+
+      if (focusedMatchingClient) {
+        focusedMatchingClient.postMessage({
+          type: 'MILON_FOREGROUND_PUSH',
+          data: {
+            ...data,
+            title,
+            body,
+            url: targetUrl,
+            role,
+            tag,
+          },
+        });
+        return;
+      }
+
+      await showMilonNotification(
+        {
+          ...data,
+          title,
+          body,
+          url: targetUrl,
+          role,
+          tag,
+        },
+        parsed?.notification,
+      );
+    })(),
+  );
+});
+
+// Initialize Firebase Cloud Messaging in the root Service Worker
+const firebaseApp = initializeApp(firebaseConfig);
+const messaging = getMessaging(firebaseApp);
+
+onBackgroundMessage(messaging, (payload) => {
+  const data = (payload.data || {}) as PushDataPayload;
+  return showMilonNotification(data, payload.notification);
 });
 
 self.addEventListener('notificationclick', (event) => {

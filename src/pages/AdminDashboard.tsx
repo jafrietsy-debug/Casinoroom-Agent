@@ -13,6 +13,8 @@ import {
   BellOff,
   BellRing,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Crown,
   Database,
   Edit3,
@@ -61,9 +63,12 @@ import {
   deleteChatMessage,
   editChatMessage,
   markAdminRead,
+  moveConversationsToTrash,
   moveConversationToTrash,
   permanentlyDeleteConversation,
+  permanentlyDeleteConversations,
   restoreConversationFromTrash,
+  restoreConversationsFromTrash,
   sendAdminMessage,
   setConversationPinned,
   subscribeAllConversations,
@@ -71,6 +76,14 @@ import {
   syncServerClockOffset,
   toggleMessagePin,
 } from '../services/chatService';
+import {
+  isAllVisibleSelected,
+  isSomeVisibleSelected,
+  paginateItems,
+  pruneSelectionIds,
+  toggleItemSelection,
+  toggleSelectAllVisible,
+} from '../services/playerListSelection';
 import {
   deletePlatform,
   initializeDefaultPlatformsInFirestore,
@@ -95,6 +108,7 @@ import {
   subscribeAdminPushDevices,
   subscribeForegroundPushMessages,
   syncPushTokenIfGranted,
+  triggerAdminTestPush,
   type PushDeviceRecord,
 } from '../services/pushNotificationService';
 import { MessageBubble } from '../components/MessageBubble';
@@ -156,14 +170,20 @@ export function AdminDashboard({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [convSearch, setConvSearch] = useState('');
   const [convFilter, setConvFilter] = useState<ConvFilter>('all');
+  const [playerListPage, setPlayerListPage] = useState(1);
+  const [selectedActiveIds, setSelectedActiveIds] = useState<string[]>([]);
+  const [selectedTrashIds, setSelectedTrashIds] = useState<string[]>([]);
+  const [bulkChatBusy, setBulkChatBusy] = useState(false);
+  const [chatSuccessNotice, setChatSuccessNotice] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [stagedFile, setStagedFile] = useState<File | null>(null);
   const [stagedPreviewUrl, setStagedPreviewUrl] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatActionId, setChatActionId] = useState<string | null>(null);
-  const [confirmPermanentDeleteConv, setConfirmPermanentDeleteConv] =
-    useState<ConversationRecord | null>(null);
+  const [confirmPermanentDeleteTargets, setConfirmPermanentDeleteTargets] = useState<
+    ConversationRecord[]
+  >([]);
   const [permanentlyDeleting, setPermanentlyDeleting] = useState(false);
   const [pinUpdatingMsgId, setPinUpdatingMsgId] = useState<string | null>(null);
   const [confirmDeleteMessage, setConfirmDeleteMessage] = useState<ChatMessageRecord | null>(null);
@@ -216,6 +236,7 @@ export function AdminDashboard({
   const [adminPushDevices, setAdminPushDevices] = useState<PushDeviceRecord[]>([]);
   const [serverPushConfigured, setServerPushConfigured] = useState<boolean | null>(null);
   const [serverPushDiagnostic, setServerPushDiagnostic] = useState<string | null>(null);
+  const [testingAdminPush, setTestingAdminPush] = useState(false);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -223,6 +244,8 @@ export function AdminDashboard({
   const prevLastMessageIdRef = useRef<string | null>(null);
   const replyFileRef = useRef<HTMLInputElement | null>(null);
   const logoFileRef = useRef<HTMLInputElement | null>(null);
+  const activeSelectAllRef = useRef<HTMLInputElement | null>(null);
+  const trashSelectAllRef = useRef<HTMLInputElement | null>(null);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const selectedPlayerIdRef = useRef(selectedPlayerId);
@@ -494,6 +517,28 @@ export function AdminDashboard({
     }
   };
 
+  const handleTestAdminPush = async () => {
+    if (!canManageChat) return;
+    setTestingAdminPush(true);
+    setAdminPushFeedback(null);
+    try {
+      const res = await triggerAdminTestPush();
+      if (res.ok) {
+        setAdminPushFeedback({
+          type: 'success',
+          text: `Test notification sent to ${res.sentCount || 1} device(s). Minimize or switch tabs to test background delivery too.`,
+        });
+      } else {
+        setAdminPushFeedback({
+          type: 'error',
+          text: res.error || 'Could not send test notification.',
+        });
+      }
+    } finally {
+      setTestingAdminPush(false);
+    }
+  };
+
   const selectedConversation = useMemo(
     () => conversations.find((c) => c.playerId === selectedPlayerId) || null,
     [conversations, selectedPlayerId],
@@ -636,8 +681,102 @@ export function AdminDashboard({
     [conversations],
   );
 
+  const PLAYER_LIST_PAGE_SIZE = 15;
+
+  const paginatedConversations = useMemo(
+    () => paginateItems(filteredConversations, playerListPage, PLAYER_LIST_PAGE_SIZE),
+    [filteredConversations, playerListPage],
+  );
+
+  const visibleConversationIds = useMemo(
+    () => paginatedConversations.items.map((c) => c.playerId),
+    [paginatedConversations.items],
+  );
+
+  const allFilteredIds = useMemo(
+    () => filteredConversations.map((c) => c.playerId),
+    [filteredConversations],
+  );
+
+  const currentSelectionIds = convFilter === 'trash' ? selectedTrashIds : selectedActiveIds;
+
+  const allVisibleSelected = useMemo(
+    () => isAllVisibleSelected(currentSelectionIds, visibleConversationIds),
+    [currentSelectionIds, visibleConversationIds],
+  );
+
+  const someVisibleSelected = useMemo(
+    () => isSomeVisibleSelected(currentSelectionIds, visibleConversationIds),
+    [currentSelectionIds, visibleConversationIds],
+  );
+
+  useEffect(() => {
+    setPlayerListPage(1);
+  }, [convSearch, convFilter]);
+
+  useEffect(() => {
+    if (playerListPage > paginatedConversations.totalPages) {
+      setPlayerListPage(paginatedConversations.totalPages);
+    }
+  }, [playerListPage, paginatedConversations.totalPages]);
+
+  useEffect(() => {
+    const activeIds = new Set(conversations.filter((c) => !c.isDeleted).map((c) => c.playerId));
+    const trashIds = new Set(conversations.filter((c) => c.isDeleted).map((c) => c.playerId));
+    setSelectedActiveIds((prev) => pruneSelectionIds(prev, activeIds));
+    setSelectedTrashIds((prev) => pruneSelectionIds(prev, trashIds));
+  }, [conversations]);
+
+  useEffect(() => {
+    if (activeSelectAllRef.current) {
+      activeSelectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
+    }
+    if (trashSelectAllRef.current) {
+      trashSelectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
+    }
+  }, [someVisibleSelected, allVisibleSelected, convFilter]);
+
+  useEffect(() => {
+    if (!chatSuccessNotice) return;
+    const timer = window.setTimeout(() => setChatSuccessNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [chatSuccessNotice]);
+
+  const handleToggleSelectPlayer = (playerId: string) => {
+    if (convFilter === 'trash') {
+      setSelectedTrashIds((prev) => toggleItemSelection(prev, playerId));
+    } else {
+      setSelectedActiveIds((prev) => toggleItemSelection(prev, playerId));
+    }
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    if (convFilter === 'trash') {
+      setSelectedTrashIds((prev) => toggleSelectAllVisible(prev, visibleConversationIds));
+    } else {
+      setSelectedActiveIds((prev) => toggleSelectAllVisible(prev, visibleConversationIds));
+    }
+  };
+
+  const handleSelectAllMatching = () => {
+    const merged = Array.from(new Set([...currentSelectionIds, ...allFilteredIds]));
+    if (convFilter === 'trash') {
+      setSelectedTrashIds(merged);
+    } else {
+      setSelectedActiveIds(merged);
+    }
+  };
+
+  const handleClearSelection = () => {
+    if (convFilter === 'trash') {
+      setSelectedTrashIds([]);
+    } else {
+      setSelectedActiveIds([]);
+    }
+  };
+
   const handleTogglePinPlayer = async (conv: ConversationRecord) => {
-    if (!canManageChat || chatActionId) return;
+    if (!canManageChat || chatActionId || bulkChatBusy) return;
     setChatActionId(conv.playerId);
     setChatError(null);
     try {
@@ -650,14 +789,17 @@ export function AdminDashboard({
   };
 
   const handleMoveToTrash = async (conv: ConversationRecord) => {
-    if (!canManageChat || chatActionId) return;
+    if (!canManageChat || chatActionId || bulkChatBusy) return;
     setChatActionId(conv.playerId);
     setChatError(null);
+    setChatSuccessNotice(null);
     try {
       await moveConversationToTrash(conv.playerId);
+      setSelectedActiveIds((prev) => prev.filter((id) => id !== conv.playerId));
       if (selectedPlayerId === conv.playerId) {
         setSelectedPlayerId(null);
       }
+      setChatSuccessNotice(`Moved ${conv.displayName} to Trash.`);
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Failed to move chat to Trash.');
     } finally {
@@ -665,12 +807,39 @@ export function AdminDashboard({
     }
   };
 
+  const handleBulkMoveToTrash = async () => {
+    if (!canManageChat || bulkChatBusy || chatActionId || selectedActiveIds.length === 0) return;
+    const targets = Array.from(new Set(selectedActiveIds));
+    setBulkChatBusy(true);
+    setChatError(null);
+    setChatSuccessNotice(null);
+    try {
+      const movedCount = await moveConversationsToTrash(targets);
+      setSelectedActiveIds((prev) => prev.filter((id) => !targets.includes(id)));
+      if (selectedPlayerId && targets.includes(selectedPlayerId)) {
+        setSelectedPlayerId(null);
+      }
+      setChatSuccessNotice(
+        `Moved ${movedCount} ${movedCount === 1 ? 'player' : 'players'} to Trash.`,
+      );
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : 'Failed to move selected players to Trash.',
+      );
+    } finally {
+      setBulkChatBusy(false);
+    }
+  };
+
   const handleRestoreFromTrash = async (conv: ConversationRecord) => {
-    if (!canManageChat || chatActionId) return;
+    if (!canManageChat || chatActionId || bulkChatBusy) return;
     setChatActionId(conv.playerId);
     setChatError(null);
+    setChatSuccessNotice(null);
     try {
       await restoreConversationFromTrash(conv.playerId);
+      setSelectedTrashIds((prev) => prev.filter((id) => id !== conv.playerId));
+      setChatSuccessNotice(`Restored ${conv.displayName} to the Player List.`);
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Failed to restore conversation.');
     } finally {
@@ -678,17 +847,60 @@ export function AdminDashboard({
     }
   };
 
+  const handleBulkRestoreFromTrash = async () => {
+    if (!canManageChat || bulkChatBusy || chatActionId || selectedTrashIds.length === 0) return;
+    const targets = Array.from(new Set(selectedTrashIds));
+    setBulkChatBusy(true);
+    setChatError(null);
+    setChatSuccessNotice(null);
+    try {
+      const restoredCount = await restoreConversationsFromTrash(targets);
+      setSelectedTrashIds((prev) => prev.filter((id) => !targets.includes(id)));
+      setChatSuccessNotice(
+        `Restored ${restoredCount} ${restoredCount === 1 ? 'player' : 'players'} to the Player List.`,
+      );
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : 'Failed to restore selected players from Trash.',
+      );
+    } finally {
+      setBulkChatBusy(false);
+    }
+  };
+
+  const handleRequestPermanentDeleteSelected = () => {
+    if (!canManageChat || bulkChatBusy || selectedTrashIds.length === 0) return;
+    const selectedSet = new Set(selectedTrashIds);
+    const targets = conversations.filter((c) => c.isDeleted && selectedSet.has(c.playerId));
+    if (targets.length === 0) return;
+    setConfirmPermanentDeleteTargets(targets);
+  };
+
   const handleConfirmPermanentDelete = async () => {
-    if (!canManageChat || !confirmPermanentDeleteConv || permanentlyDeleting) return;
-    const target = confirmPermanentDeleteConv;
+    if (!canManageChat || confirmPermanentDeleteTargets.length === 0 || permanentlyDeleting) {
+      return;
+    }
+    const targets = confirmPermanentDeleteTargets;
+    const targetIds = targets.map((t) => t.playerId);
     setPermanentlyDeleting(true);
     setChatError(null);
+    setChatSuccessNotice(null);
     try {
-      await permanentlyDeleteConversation(target.playerId);
-      if (selectedPlayerId === target.playerId) {
+      if (targets.length === 1) {
+        await permanentlyDeleteConversation(targets[0].playerId);
+      } else {
+        await permanentlyDeleteConversations(targetIds);
+      }
+      setSelectedTrashIds((prev) => prev.filter((id) => !targetIds.includes(id)));
+      if (selectedPlayerId && targetIds.includes(selectedPlayerId)) {
         setSelectedPlayerId(null);
       }
-      setConfirmPermanentDeleteConv(null);
+      setConfirmPermanentDeleteTargets([]);
+      setChatSuccessNotice(
+        targets.length === 1
+          ? `Permanently deleted ${targets[0].displayName}.`
+          : `Permanently deleted ${targets.length} players from Trash.`,
+      );
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Failed to permanently delete chat.');
     } finally {
@@ -1299,6 +1511,8 @@ export function AdminDashboard({
           onEnable={handleEnableAdminPush}
           onDisable={handleDisableAdminPush}
           onRemoveDevice={handleRemoveAdminDevice}
+          onTestPush={handleTestAdminPush}
+          testingPush={testingAdminPush}
           onClose={() => setAdminPushPanelOpen(false)}
         />
       )}
@@ -1352,70 +1566,259 @@ export function AdminDashboard({
                   </button>
                 ))}
               </div>
+              {/* Bulk Selection & Trash Controls Bar */}
+              {convFilter === 'trash' ? (
+                <div className="pt-1 space-y-2 border-t border-white/8">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#FCA5A5]">
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {trashedCount} {trashedCount === 1 ? 'player' : 'players'} in Trash
+                      </span>
+                    </span>
+                    {selectedTrashIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearSelection}
+                        className="text-[11px] font-medium text-[#A6A8B8] hover:text-white cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredConversations.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#C2C4D2] cursor-pointer select-none">
+                        <input
+                          ref={trashSelectAllRef}
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={handleToggleSelectAllVisible}
+                          aria-label="Select all players in Trash"
+                          className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#EF4444] cursor-pointer"
+                        />
+                        <span className="text-[11px] font-medium">
+                          {selectedTrashIds.length > 0
+                            ? `${selectedTrashIds.length} selected`
+                            : 'Select All'}
+                        </span>
+                      </label>
+
+                      {paginatedConversations.totalItems > paginatedConversations.items.length &&
+                        allVisibleSelected &&
+                        selectedTrashIds.length < paginatedConversations.totalItems && (
+                          <button
+                            type="button"
+                            onClick={handleSelectAllMatching}
+                            className="text-[11px] font-semibold text-[#FFD24A] hover:underline cursor-pointer"
+                          >
+                            Select all {paginatedConversations.totalItems}
+                          </button>
+                        )}
+                    </div>
+                  )}
+
+                  {selectedTrashIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={bulkChatBusy}
+                        onClick={handleBulkRestoreFromTrash}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#22C55E]/15 hover:bg-[#22C55E]/25 border border-[#22C55E]/35 text-[11px] font-semibold text-[#86EFAC] disabled:opacity-40 whitespace-nowrap transition-colors cursor-pointer"
+                      >
+                        {bulkChatBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Restore ({selectedTrashIds.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkChatBusy}
+                        onClick={handleRequestPermanentDeleteSelected}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-[11px] font-semibold text-[#FCA5A5] disabled:opacity-40 whitespace-nowrap transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Delete Selected Permanently ({selectedTrashIds.length})</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                filteredConversations.length > 0 && (
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-white/8">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#C2C4D2] cursor-pointer select-none">
+                        <input
+                          ref={activeSelectAllRef}
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={handleToggleSelectAllVisible}
+                          aria-label="Select all players"
+                          className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#E5B84B] cursor-pointer"
+                        />
+                        <span className="text-[11px] font-medium">
+                          {selectedActiveIds.length > 0
+                            ? `${selectedActiveIds.length} selected`
+                            : 'Select All'}
+                        </span>
+                      </label>
+
+                      {paginatedConversations.totalItems > paginatedConversations.items.length &&
+                        allVisibleSelected &&
+                        selectedActiveIds.length < paginatedConversations.totalItems && (
+                          <button
+                            type="button"
+                            onClick={handleSelectAllMatching}
+                            className="text-[11px] font-semibold text-[#FFD24A] hover:underline cursor-pointer"
+                          >
+                            Select all {paginatedConversations.totalItems}
+                          </button>
+                        )}
+                    </div>
+
+                    {selectedActiveIds.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleClearSelection}
+                          className="px-2 py-1 rounded-lg text-[11px] font-medium text-[#A6A8B8] hover:text-white cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkChatBusy}
+                          onClick={handleBulkMoveToTrash}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-[11px] font-semibold text-[#FCA5A5] disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          {bulkChatBusy ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3 h-3" />
+                          )}
+                          <span>Delete Selected ({selectedActiveIds.length})</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
             </div>
+
+            {chatSuccessNotice && (
+              <div
+                role="status"
+                className="px-4 py-2 bg-[#22C55E]/12 border-b border-[#22C55E]/30 flex items-center justify-between gap-2 text-xs text-[#86EFAC] shrink-0"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{chatSuccessNotice}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChatSuccessNotice(null)}
+                  aria-label="Dismiss confirmation message"
+                  className="p-0.5 rounded text-[#86EFAC]/80 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {chatError && !selectedConversation && (
+              <div className="px-4 py-2 bg-[#EF4444]/15 border-b border-[#EF4444]/30 flex items-center justify-between gap-2 text-xs text-[#FCA5A5] shrink-0">
+                <span className="truncate">{chatError}</span>
+                <button
+                  type="button"
+                  onClick={() => setChatError(null)}
+                  aria-label="Dismiss error"
+                  className="p-0.5 rounded text-[#FCA5A5]/80 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             <div
               data-scroll-region="admin-player-list"
               className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-white/6 milon-scroll"
             >
-              {filteredConversations.length === 0 ? (
+              {paginatedConversations.items.length === 0 ? (
                 <div className="p-8 text-center text-xs text-[#8C8FA3]">
                   {convFilter === 'trash'
                     ? 'Trash is empty.'
                     : 'No conversations match this filter yet.'}
                 </div>
               ) : convFilter === 'trash' ? (
-                filteredConversations.map((conv) => (
-                  <div
-                    key={conv.playerId}
-                    className="w-full text-left p-4 flex flex-col gap-2 bg-[#0B0913]"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Trash2 className="w-3.5 h-3.5 text-[#F87171] shrink-0" />
-                        <span className="text-sm font-semibold text-white truncate">
-                          {conv.displayName}
+                paginatedConversations.items.map((conv) => {
+                  const checked = selectedTrashIds.includes(conv.playerId);
+                  const busy = bulkChatBusy || chatActionId === conv.playerId;
+                  return (
+                    <div
+                      key={conv.playerId}
+                      className={`w-full text-left p-4 flex flex-col gap-2 transition-colors ${
+                        checked ? 'bg-[#EF4444]/8' : 'bg-[#0B0913]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={bulkChatBusy}
+                            onChange={() => handleToggleSelectPlayer(conv.playerId)}
+                            aria-label={`Select deleted player ${conv.displayName}`}
+                            className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#EF4444] cursor-pointer shrink-0"
+                          />
+                          <Trash2 className="w-3.5 h-3.5 text-[#F87171] shrink-0" />
+                          <span className="text-sm font-semibold text-white truncate">
+                            {conv.displayName}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono text-[#7C7F94] shrink-0">
+                          Deleted {formatRelativeOrTime(conv.deletedAt)}
                         </span>
                       </div>
-                      <span className="text-[11px] font-mono text-[#7C7F94] shrink-0">
-                        Deleted {formatRelativeOrTime(conv.deletedAt)}
-                      </span>
-                    </div>
 
-                    <p className="text-xs text-[#A6A8B8] truncate">
-                      {conv.lastMessagePreview || 'No messages yet'}
-                    </p>
-                    <p className="text-[10px] font-mono text-[#686B80] truncate">
-                      {conv.playerId}
-                    </p>
+                      <p className="text-xs text-[#A6A8B8] truncate pl-5">
+                        {conv.lastMessagePreview || 'No messages yet'}
+                      </p>
+                      <p className="text-[10px] font-mono text-[#686B80] truncate pl-5">
+                        {conv.playerId}
+                      </p>
 
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={chatActionId === conv.playerId}
-                        onClick={() => handleRestoreFromTrash(conv)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#22C55E]/15 hover:bg-[#22C55E]/25 border border-[#22C55E]/35 text-[11px] font-semibold text-[#86EFAC] disabled:opacity-40 transition-colors cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Restore</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={chatActionId === conv.playerId}
-                        onClick={() => setConfirmPermanentDeleteConv(conv)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-[11px] font-semibold text-[#FCA5A5] disabled:opacity-40 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete Permanently</span>
-                      </button>
+                      <div className="flex items-center gap-2 pt-1 pl-5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRestoreFromTrash(conv)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#22C55E]/15 hover:bg-[#22C55E]/25 border border-[#22C55E]/35 text-[11px] font-semibold text-[#86EFAC] disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Restore</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmPermanentDeleteTargets([conv])}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-[11px] font-semibold text-[#FCA5A5] disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Permanently</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ) : (
-                filteredConversations.map((conv) => {
+                paginatedConversations.items.map((conv) => {
                   const online = isEffectiveOnline(conv, estimatedServerNow);
                   const active = selectedPlayerId === conv.playerId;
-                  const busy = chatActionId === conv.playerId;
+                  const checked = selectedActiveIds.includes(conv.playerId);
+                  const busy = bulkChatBusy || chatActionId === conv.playerId;
                   return (
                     <div
                       key={conv.playerId}
@@ -1430,10 +1833,25 @@ export function AdminDashboard({
                       }}
                       className={`w-full text-left p-4 transition-colors flex flex-col gap-1.5 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-[#FFD24A] ${
                         conv.isPinned ? 'border-l-2 border-l-[#FFD24A]' : ''
-                      } ${active ? 'bg-[#151828]' : 'hover:bg-white/4'}`}
+                      } ${
+                        active
+                          ? 'bg-[#151828]'
+                          : checked
+                            ? 'bg-[#E5B84B]/8 hover:bg-[#E5B84B]/12'
+                            : 'hover:bg-white/4'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={bulkChatBusy}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => handleToggleSelectPlayer(conv.playerId)}
+                            aria-label={`Select ${conv.displayName}`}
+                            className="w-3.5 h-3.5 rounded border-white/25 bg-[#0F111A] accent-[#E5B84B] cursor-pointer shrink-0"
+                          />
                           <span
                             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                               online ? 'bg-[#22C55E]' : 'bg-[#64748B]'
@@ -1466,11 +1884,11 @@ export function AdminDashboard({
                         </div>
                       </div>
 
-                      <p className="text-xs text-[#A6A8B8] truncate">
+                      <p className="text-xs text-[#A6A8B8] truncate pl-5">
                         {conv.lastMessagePreview || 'No messages yet'}
                       </p>
 
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2 pl-5">
                         <p className="text-[10px] font-mono text-[#686B80] truncate">
                           {conv.playerId}
                         </p>
@@ -1517,6 +1935,44 @@ export function AdminDashboard({
                 })
               )}
             </div>
+
+            {paginatedConversations.totalPages > 1 && (
+              <div className="px-4 py-2.5 bg-[#0D0F18] border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-[#A6A8B8] shrink-0">
+                <span>
+                  {paginatedConversations.startIndex + 1}–{paginatedConversations.endIndex} of{' '}
+                  {paginatedConversations.totalItems}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={paginatedConversations.currentPage <= 1}
+                    onClick={() => setPlayerListPage((p) => Math.max(1, p - 1))}
+                    aria-label="Previous player page"
+                    className="p-1 rounded-lg border border-white/12 text-[#C2C4D2] hover:text-white disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono text-[11px] text-white px-1">
+                    {paginatedConversations.currentPage}/{paginatedConversations.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      paginatedConversations.currentPage >= paginatedConversations.totalPages
+                    }
+                    onClick={() =>
+                      setPlayerListPage((p) =>
+                        Math.min(paginatedConversations.totalPages, p + 1),
+                      )
+                    }
+                    aria-label="Next player page"
+                    className="p-1 rounded-lg border border-white/12 text-[#C2C4D2] hover:text-white disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right Pane: Selected Player Conversation (Independent Scrollbar B) */}
@@ -2500,8 +2956,8 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* Permanent Deletion Confirmation Modal */}
-      {confirmPermanentDeleteConv && (
+      {/* Permanent Deletion Confirmation Modal (Single & Bulk) */}
+      {confirmPermanentDeleteTargets.length > 0 && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2515,13 +2971,15 @@ export function AdminDashboard({
                   <Trash2 className="w-4 h-4" />
                 </div>
                 <h3 id="permanent-delete-title" className="font-display text-base font-bold text-white">
-                  Delete Chat Permanently?
+                  {confirmPermanentDeleteTargets.length === 1
+                    ? 'Delete Chat Permanently?'
+                    : `Delete ${confirmPermanentDeleteTargets.length} Players Permanently?`}
                 </h3>
               </div>
               <button
                 type="button"
                 disabled={permanentlyDeleting}
-                onClick={() => setConfirmPermanentDeleteConv(null)}
+                onClick={() => setConfirmPermanentDeleteTargets([])}
                 aria-label="Close confirmation"
                 className="p-1.5 rounded-lg text-[#A6A8B8] hover:text-white cursor-pointer"
               >
@@ -2530,24 +2988,59 @@ export function AdminDashboard({
             </div>
 
             <div className="p-6 space-y-4">
-              <p className="text-sm text-[#D6D3E6] leading-relaxed">
-                You are about to permanently delete{' '}
-                <strong className="text-white">{confirmPermanentDeleteConv.displayName}</strong> (
-                <span className="font-mono text-xs text-[#A5A0BD]">
-                  {confirmPermanentDeleteConv.playerId}
-                </span>
-                ).
-              </p>
+              {confirmPermanentDeleteTargets.length === 1 ? (
+                <p className="text-sm text-[#D6D3E6] leading-relaxed">
+                  You are about to permanently delete{' '}
+                  <strong className="text-white">
+                    {confirmPermanentDeleteTargets[0].displayName}
+                  </strong>{' '}
+                  (
+                  <span className="font-mono text-xs text-[#A5A0BD]">
+                    {confirmPermanentDeleteTargets[0].playerId}
+                  </span>
+                  ).
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-sm text-[#D6D3E6] leading-relaxed">
+                    You are about to permanently delete{' '}
+                    <strong className="text-white">
+                      {confirmPermanentDeleteTargets.length} selected players
+                    </strong>
+                    :
+                  </p>
+                  <ul className="max-h-32 overflow-y-auto space-y-1 bg-black/35 border border-white/10 rounded-xl p-2.5 text-xs text-[#C2C4D2] milon-scroll">
+                    {confirmPermanentDeleteTargets.slice(0, 6).map((target) => (
+                      <li key={target.playerId} className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-white truncate">
+                          {target.displayName}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#8C8FA3] shrink-0">
+                          {target.playerId}
+                        </span>
+                      </li>
+                    ))}
+                    {confirmPermanentDeleteTargets.length > 6 && (
+                      <li className="text-[11px] text-[#8C8FA3] pt-1">
+                        ...and {confirmPermanentDeleteTargets.length - 6} more
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
               <p className="text-xs text-[#FCA5A5] bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-xl p-3 leading-relaxed">
-                This will permanently erase the conversation, full chat message history, and all
-                stored images or files. This action cannot be undone.
+                This will permanently erase the selected{' '}
+                {confirmPermanentDeleteTargets.length === 1 ? 'conversation' : 'conversations'},
+                full chat message history, and all stored images or files. This action cannot be
+                undone.
               </p>
 
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/10">
                 <button
                   type="button"
                   disabled={permanentlyDeleting}
-                  onClick={() => setConfirmPermanentDeleteConv(null)}
+                  onClick={() => setConfirmPermanentDeleteTargets([])}
                   className="px-4 py-2 rounded-xl border border-white/12 text-xs font-semibold text-[#C2C4D2] hover:text-white cursor-pointer"
                 >
                   Cancel
@@ -2563,7 +3056,11 @@ export function AdminDashboard({
                   ) : (
                     <Trash2 className="w-3.5 h-3.5" />
                   )}
-                  <span>Delete Permanently</span>
+                  <span>
+                    {confirmPermanentDeleteTargets.length === 1
+                      ? 'Delete Permanently'
+                      : `Delete ${confirmPermanentDeleteTargets.length} Permanently`}
+                  </span>
                 </button>
               </div>
             </div>

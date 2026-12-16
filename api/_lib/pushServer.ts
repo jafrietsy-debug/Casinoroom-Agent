@@ -15,6 +15,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 interface AppletFirebaseConfig {
   projectId: string;
   firestoreDatabaseId?: string;
+  webPushVapidKey?: string;
 }
 
 export interface PushDispatchResult {
@@ -123,7 +124,9 @@ export function getPushConfigurationStatus(): {
   saProjectMatches: boolean | null;
 } {
   const cfg = readAppletConfig();
-  const vapidConfigured = Boolean(process.env.VITE_FIREBASE_VAPID_KEY?.trim());
+  const vapidConfigured = Boolean(
+    cfg.webPushVapidKey?.trim() || process.env.VITE_FIREBASE_VAPID_KEY?.trim(),
+  );
   try {
     const sa = parseServiceAccountFromEnv();
     if (sa) {
@@ -725,6 +728,114 @@ export async function handleNotifyPlayer(
       .doc(receiptId)
       .update({ sentCount: dispatch.sentCount })
       .catch(() => {});
+
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        ...dispatch,
+      },
+    };
+  } catch (err) {
+    return classifyServerError(err);
+  }
+}
+
+export async function handleAdminTestPush(
+  authHeader: string | undefined,
+): Promise<{ status: number; result: PushDispatchResult }> {
+  const bearerMatch = authHeader?.match(/^Bearer\s+(.+)$/i);
+  const idToken = bearerMatch?.[1]?.trim();
+  if (!idToken) {
+    return {
+      status: 401,
+      result: {
+        ok: false,
+        sentCount: 0,
+        failedCount: 0,
+        removedInvalidCount: 0,
+        code: 'UNAUTHORIZED',
+        error: 'Missing Admin Bearer token.',
+      },
+    };
+  }
+
+  try {
+    const { app, db } = getAdminServices();
+    const decoded = await getAuth(app).verifyIdToken(idToken);
+    if (!decoded.email_verified || !decoded.email) {
+      return {
+        status: 403,
+        result: {
+          ok: false,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'FORBIDDEN',
+          error: 'Verified admin email is required.',
+        },
+      };
+    }
+
+    const authorized = await isAuthorizedChatAdmin(db, decoded.email);
+    if (!authorized) {
+      return {
+        status: 403,
+        result: {
+          ok: false,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'FORBIDDEN',
+          error: 'Admin does not have Live Chat permission.',
+        },
+      };
+    }
+
+    const subSnap = await db
+      .collection('push_subscriptions')
+      .where('role', '==', 'admin')
+      .where('ownerId', '==', decoded.uid)
+      .where('enabled', '==', true)
+      .limit(20)
+      .get();
+
+    if (subSnap.empty) {
+      return {
+        status: 400,
+        result: {
+          ok: false,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'NO_DEVICES',
+          error: 'No enabled Admin devices found. Click Enable Notifications first.',
+        },
+      };
+    }
+
+    const testId = `test_${Date.now()}`;
+    const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
+      title: 'MILON Push Test',
+      body: 'Admin & Player Live Chat notifications are working on this device.',
+      role: 'admin',
+      playerId: '',
+      messageId: testId,
+      url: '/admin',
+    });
+
+    if (dispatch.sentCount === 0 && dispatch.failedCount > 0) {
+      return {
+        status: 502,
+        result: {
+          ok: false,
+          ...dispatch,
+          code: 'FCM_SEND_FAILED',
+          error:
+            'FCM rejected the device token (stale token removed if invalid). Click Disable then Enable Notifications to refresh your token.',
+        },
+      };
+    }
 
     return {
       status: 200,

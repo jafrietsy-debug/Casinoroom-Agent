@@ -8,5 +8,6 @@
   "messagingSenderId": "842307333268",
   "measurementId": "",
   "oAuthClientId": "842307333268-e3jv76i5oosvitfnbou72tkpkgr07e82.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "recaptchaSiteKey": "",
+  "webPushVapidKey": "BMtgcYJOp_A7f_8MTPdfcswlQ5jzcUqCpkj7sl5fpaVQS9ylXctCYri2BuPbZnX7f4U-xGBzcWlB3jL1hPNxUG0"
 }

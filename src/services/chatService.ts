@@ -280,14 +280,19 @@ export function subscribeAllConversations(
   onError?: (err: Error) => void,
 ): () => void {
   const path = 'conversations';
-  const q = query(collection(db, 'conversations'), orderBy('lastMessageAt', 'desc'), limit(100));
+  const q = query(collection(db, 'conversations'), orderBy('lastMessageAt', 'desc'), limit(250));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) =>
-        mapConversation(d.data({ serverTimestamps: 'estimate' }), d.id),
-      );
+      const seen = new Set<string>();
+      const list: ConversationRecord[] = [];
+      for (const d of snapshot.docs) {
+        const mapped = mapConversation(d.data({ serverTimestamps: 'estimate' }), d.id);
+        if (!mapped.playerId || seen.has(mapped.playerId)) continue;
+        seen.add(mapped.playerId);
+        list.push(mapped);
+      }
       onData(list);
     },
     (error) => {
@@ -585,6 +590,50 @@ export async function restoreConversationFromTrash(playerId: string): Promise<vo
   }
 }
 
+export async function moveConversationsToTrash(playerIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(playerIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const playerId of chunk) {
+        batch.update(doc(db, 'conversations', playerId), {
+          isDeleted: true,
+          deletedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return uniqueIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `conversations/${uniqueIds[0]}`);
+  }
+}
+
+export async function restoreConversationsFromTrash(playerIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(playerIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const playerId of chunk) {
+        batch.update(doc(db, 'conversations', playerId), {
+          isDeleted: false,
+          deletedAt: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return uniqueIds.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `conversations/${uniqueIds[0]}`);
+  }
+}
+
 export async function permanentlyDeleteConversation(playerId: string): Promise<void> {
   const messagesCol = collection(db, 'conversations', playerId, 'messages');
   try {
@@ -618,6 +667,16 @@ export async function permanentlyDeleteConversation(playerId: string): Promise<v
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `conversations/${playerId}`);
   }
+}
+
+export async function permanentlyDeleteConversations(playerIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(playerIds.filter(Boolean)));
+  let deletedCount = 0;
+  for (const playerId of uniqueIds) {
+    await permanentlyDeleteConversation(playerId);
+    deletedCount += 1;
+  }
+  return deletedCount;
 }
 
 export async function toggleMessagePin(

@@ -11,7 +11,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getMessaging, getToken, isSupported, onMessage, type MessagePayload } from 'firebase/messaging';
+import {
+  deleteToken,
+  getMessaging,
+  getToken,
+  isSupported,
+  onMessage,
+  type MessagePayload,
+} from 'firebase/messaging';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { app, auth, db } from '../firebase';
 import {
   getReadyServiceWorkerRegistration,
@@ -110,8 +118,76 @@ export function setLocalPushPreference(role: PushRole, state: 'enabled' | 'disab
   }
 }
 
+const VAPID_USED_STORAGE_KEY = 'milon_push_vapid_used';
+
 export function getVapidKey(): string {
-  return String(import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+  const fromConfig = String(
+    (firebaseConfig as { webPushVapidKey?: string }).webPushVapidKey || '',
+  ).trim();
+  const fromEnv = String(import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+  return fromConfig || fromEnv;
+}
+
+async function acquireFcmToken(
+  swReg: ServiceWorkerRegistration,
+  vapidKey: string,
+): Promise<string> {
+  const messaging = getMessaging(app);
+  let previousVapid = '';
+  try {
+    previousVapid = localStorage.getItem(VAPID_USED_STORAGE_KEY) || '';
+  } catch {
+    previousVapid = '';
+  }
+
+  // If the Web Push certificate VAPID key changed (or browser holds a mismatched PushSubscription),
+  // unsubscribe the stale PushSubscription cleanly before requesting a fresh FCM token.
+  if (previousVapid && previousVapid !== vapidKey) {
+    try {
+      await deleteToken(messaging);
+    } catch {
+      // Ignore if no token existed
+    }
+    try {
+      const existingSub = await swReg.pushManager?.getSubscription();
+      if (existingSub) {
+        await existingSub.unsubscribe();
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  let token = '';
+  try {
+    token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+  } catch {
+    try {
+      const existingSub = await swReg.pushManager?.getSubscription();
+      if (existingSub) {
+        await existingSub.unsubscribe();
+      }
+      await deleteToken(messaging).catch(() => {});
+    } catch {
+      // Ignore cleanup errors
+    }
+    token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+  }
+
+  if (token && token.length >= 20) {
+    try {
+      localStorage.setItem(VAPID_USED_STORAGE_KEY, vapidKey);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return token;
 }
 
 export function getBrowserPermissionState(): NotificationPermission | 'unsupported' {
@@ -312,11 +388,7 @@ export async function enablePushNotifications(params: {
   }
 
   try {
-    const messaging = getMessaging(app);
-    const token = await getToken(messaging, {
-      vapidKey,
-      serviceWorkerRegistration: swReg,
-    });
+    const token = await acquireFcmToken(swReg, vapidKey);
     if (!token || token.length < 20) {
       return {
         ok: false,
@@ -397,11 +469,7 @@ export async function syncPushTokenIfGranted(params: {
     const swReg = await getReadyServiceWorkerRegistration();
     if (!swReg) return { enabled: false };
 
-    const messaging = getMessaging(app);
-    const token = await getToken(messaging, {
-      vapidKey,
-      serviceWorkerRegistration: swReg,
-    });
+    const token = await acquireFcmToken(swReg, vapidKey);
     if (!token || token.length < 20) return { enabled: false };
 
     const storedToken = existing.exists() ? String(existing.data()?.token || '') : '';
@@ -505,51 +573,82 @@ export function subscribeForegroundPushMessages(params: {
 }): () => void {
   let unsubFcm: (() => void) | null = null;
   let active = true;
+  const recentTags = new Map<string, number>();
+
+  const handleIncoming = async (
+    data: Record<string, string>,
+    fallbackTitle?: string,
+    fallbackBody?: string,
+  ) => {
+    if (!active) return;
+    if (getBrowserPermissionState() !== 'granted') return;
+    if (getLocalPushPreference(params.role) === 'disabled') return;
+    if (data.role && data.role !== params.role) return;
+    if (params.shouldSuppressNotification(data)) return;
+
+    const tag =
+      data.tag ||
+      (data.messageId ? `milon-msg-${data.messageId}` : `milon-fg-${Date.now()}`);
+    const now = Date.now();
+    const prevAt = recentTags.get(tag);
+    if (prevAt && now - prevAt < 10_000) return;
+    recentTags.set(tag, now);
+
+    const swReg = await getReadyServiceWorkerRegistration();
+    if (!swReg) return;
+
+    const title =
+      data.title ||
+      fallbackTitle ||
+      (params.role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub');
+    const body =
+      data.body || fallbackBody || 'You have a new Live Chat message.';
+
+    await swReg.showNotification(title, {
+      body,
+      icon: data.icon || '/pwa-192x192.png',
+      badge: data.badge || '/pwa-192x192.png',
+      tag,
+      data: {
+        url: data.url || (params.role === 'admin' ? '/admin' : '/?openChat=1'),
+        role: params.role,
+        playerId: data.playerId || '',
+        messageId: data.messageId || '',
+      },
+    });
+  };
 
   isSupported()
     .then((supported) => {
       if (!active || !supported) return;
       const messaging = getMessaging(app);
-      unsubFcm = onMessage(messaging, async (payload: MessagePayload) => {
-        if (getBrowserPermissionState() !== 'granted') return;
-        if (getLocalPushPreference(params.role) === 'disabled') return;
-
+      unsubFcm = onMessage(messaging, (payload: MessagePayload) => {
         const data = (payload.data || {}) as Record<string, string>;
-        if (data.role && data.role !== params.role) return;
-        if (params.shouldSuppressNotification(data)) return;
-
-        const swReg = await getReadyServiceWorkerRegistration();
-        if (!swReg) return;
-
-        const title =
-          data.title ||
-          payload.notification?.title ||
-          (params.role === 'admin' ? 'New Player Message' : 'MILON Gaming Hub');
-        const body =
-          data.body ||
-          payload.notification?.body ||
-          'You have a new Live Chat message.';
-        const tag = data.tag || (data.messageId ? `milon-msg-${data.messageId}` : undefined);
-
-        await swReg.showNotification(title, {
-          body,
-          icon: data.icon || '/pwa-192x192.png',
-          badge: data.badge || '/pwa-192x192.png',
-          tag,
-          data: {
-            url: data.url || (params.role === 'admin' ? '/admin' : '/?openChat=1'),
-            role: params.role,
-            playerId: data.playerId || '',
-            messageId: data.messageId || '',
-          },
-        });
+        void handleIncoming(
+          data,
+          payload.notification?.title,
+          payload.notification?.body,
+        );
       });
     })
     .catch(() => {});
 
+  const onSwMessage = (event: MessageEvent) => {
+    const msg = event.data;
+    if (!msg || msg.type !== 'MILON_FOREGROUND_PUSH' || !msg.data) return;
+    void handleIncoming(msg.data as Record<string, string>);
+  };
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+  }
+
   return () => {
     active = false;
     unsubFcm?.();
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    }
   };
 }
 
@@ -607,5 +706,52 @@ export async function fetchPushServerStatus(): Promise<PushServerStatusResponse 
     return (await res.json()) as PushServerStatusResponse;
   } catch {
     return null;
+  }
+}
+
+export async function triggerAdminTestPush(): Promise<{
+  ok: boolean;
+  sentCount?: number;
+  failedCount?: number;
+  error?: string;
+}> {
+  try {
+    const user = auth.currentUser;
+    if (!user) {
+      return { ok: false, error: 'Please sign in as Admin first.' };
+    }
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/push/test', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      sentCount?: number;
+      failedCount?: number;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        sentCount: data.sentCount || 0,
+        failedCount: data.failedCount || 0,
+        error: data.error || `Server returned ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      sentCount: data.sentCount || 0,
+      failedCount: data.failedCount || 0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Test notification request failed.',
+    };
   }
 }
