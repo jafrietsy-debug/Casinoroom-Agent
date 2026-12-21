@@ -638,6 +638,8 @@ service cloud.firestore {
           'installBonusEnabled', 'installBonusPercentage', 'installBonusEligibilityRule',
           'installBonusTerms', 'installBonusWageringTerms',
           'standardCashoutTimeText', 'bonusCashoutTimeText',
+          'facebookPageUrl', 'instagramProfileUrl',
+          'facebookMessengerUrl', 'instagramDmUrl',
           'updatedByEmail', 'updatedAt'
         ])
         && data.id == 'public_config'
@@ -650,6 +652,10 @@ service cloud.firestore {
         && data.installBonusWageringTerms is string && data.installBonusWageringTerms.size() <= 1200
         && data.standardCashoutTimeText is string && data.standardCashoutTimeText.size() >= 1 && data.standardCashoutTimeText.size() <= 80
         && data.bonusCashoutTimeText is string && data.bonusCashoutTimeText.size() >= 1 && data.bonusCashoutTimeText.size() <= 80
+        && (!('facebookPageUrl' in data) || isSafeUrlOrEmpty(data.facebookPageUrl, 500))
+        && (!('instagramProfileUrl' in data) || isSafeUrlOrEmpty(data.instagramProfileUrl, 500))
+        && (!('facebookMessengerUrl' in data) || isSafeUrlOrEmpty(data.facebookMessengerUrl, 500))
+        && (!('instagramDmUrl' in data) || isSafeUrlOrEmpty(data.instagramDmUrl, 500))
         && data.updatedByEmail is string && data.updatedByEmail.size() <= 200
         && data.updatedAt is timestamp;
     }

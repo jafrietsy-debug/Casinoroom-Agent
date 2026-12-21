@@ -17,7 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { ChatMessageRecord, ConversationRecord, WelcomeMessageItem } from '../types';
-import { CONTACT_MILON_LINKS } from '../config/socialLinks';
+import {
+  DEFAULT_SOCIAL_LINKS,
+  type SocialLinksConfig,
+  resolveContactLinks,
+} from '../config/socialLinks';
 import type { PushEnableResult } from '../services/pushNotificationService';
 import { useNotificationSoundState } from '../services/notificationSoundService';
 import { MilonMascotAvatar } from './BrandAssets';
@@ -68,6 +72,7 @@ interface LiveChatWidgetProps {
   onOptimisticMessage?: (msg: ChatMessageRecord) => void;
   onRollbackOptimisticMessage?: (msgId: string) => void;
   pushSettings?: LiveChatPushSettings;
+  socialLinks?: Partial<SocialLinksConfig>;
   onOpenBenefits?: (tab?: 'bonus' | 'cashout') => void;
 }
 
@@ -87,6 +92,7 @@ export function LiveChatWidget({
   onOptimisticMessage,
   onRollbackOptimisticMessage,
   pushSettings,
+  socialLinks,
   onOpenBenefits,
 }: LiveChatWidgetProps) {
   const [text, setText] = useState('');
@@ -120,8 +126,8 @@ export function LiveChatWidget({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const unreadCount = conversation?.unreadByPlayer || 0;
   const messengerLink =
-    CONTACT_MILON_LINKS.find((link) => link.id === 'facebook-messenger')?.href ||
-    'https://m.me/milongaminghub';
+    resolveContactLinks(socialLinks).find((link) => link.id === 'facebook-messenger')?.href ||
+    DEFAULT_SOCIAL_LINKS.facebookMessengerUrl;
 
   if (messagesLoaded && messages.length === 0) {
     hasStartedEmptyOnboardingRef.current = true;

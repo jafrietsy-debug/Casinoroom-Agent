@@ -13,6 +13,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { PageView, PlatformItem } from '../types';
+import type { SocialLinksConfig } from '../config/socialLinks';
 import {
   MILON_DESKTOP_HERO_BANNER,
   MILON_GOLDEN_LOGO,
@@ -28,6 +29,7 @@ import { launchExternalUrl, sanitizeExternalUrl } from '../services/platformServ
 
 interface HomePageProps {
   platforms: PlatformItem[];
+  socialLinks?: Partial<SocialLinksConfig>;
   onNavigate: (page: PageView) => void;
   onOpenChat: (platformContext?: string) => void;
   onContactAction?: (linkId: string) => void;
@@ -197,6 +199,7 @@ function PopularGameCard({
 
 export function HomePage({
   platforms,
+  socialLinks,
   onNavigate,
   onOpenChat,
   onContactAction,
@@ -630,7 +633,7 @@ export function HomePage({
       </section>
 
       {/* 5. Separated Follow MILON (Social Pages) & Contact MILON (Direct Messages) */}
-      <HomepageSocialSection onContactClick={onContactAction} />
+      <HomepageSocialSection socialLinks={socialLinks} onContactClick={onContactAction} />
       </div>
     </div>
   );

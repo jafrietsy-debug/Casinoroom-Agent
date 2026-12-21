@@ -3,9 +3,12 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   Gift,
+  Link2,
   Loader2,
   Monitor,
+  RotateCcw,
   Save,
   Settings,
   ShieldCheck,
@@ -26,6 +29,12 @@ import type {
   InstallStatsRecord,
 } from '../types';
 import {
+  DEFAULT_SOCIAL_LINKS,
+  SOCIAL_URL_MAX_LENGTH,
+  isSafeHttpUrl,
+} from '../config/socialLinks';
+import { SocialBrandIcon } from './SocialBrandLinks';
+import {
   saveHubPublicConfig,
   updateBonusClaimStatus,
   updateCashoutRequestAdmin,
@@ -44,7 +53,7 @@ interface AdminSettingsTabProps {
   onJumpToChatFilter: (filter: 'all' | 'trash' | 'unread') => void;
 }
 
-type SettingsSection = 'all' | 'players' | 'installs' | 'bonus' | 'cashout';
+type SettingsSection = 'all' | 'social' | 'players' | 'installs' | 'bonus' | 'cashout';
 type CashoutFilter = 'all' | CashoutStatus;
 
 export function AdminSettingsTab({
@@ -75,6 +84,12 @@ export function AdminSettingsTab({
     hubConfig.standardCashoutTimeText,
   );
   const [bonusCashoutTime, setBonusCashoutTime] = useState(hubConfig.bonusCashoutTimeText);
+  const [facebookMessengerUrl, setFacebookMessengerUrl] = useState(
+    hubConfig.facebookMessengerUrl,
+  );
+  const [instagramDmUrl, setInstagramDmUrl] = useState(hubConfig.instagramDmUrl);
+  const [facebookPageUrl, setFacebookPageUrl] = useState(hubConfig.facebookPageUrl);
+  const [instagramProfileUrl, setInstagramProfileUrl] = useState(hubConfig.instagramProfileUrl);
 
   const [savingConfig, setSavingConfig] = useState(false);
   const [configFeedback, setConfigFeedback] = useState<{
@@ -108,6 +123,10 @@ export function AdminSettingsTab({
     setWageringTerms(hubConfig.installBonusWageringTerms);
     setStandardCashoutTime(hubConfig.standardCashoutTimeText);
     setBonusCashoutTime(hubConfig.bonusCashoutTimeText);
+    setFacebookMessengerUrl(hubConfig.facebookMessengerUrl);
+    setInstagramDmUrl(hubConfig.instagramDmUrl);
+    setFacebookPageUrl(hubConfig.facebookPageUrl);
+    setInstagramProfileUrl(hubConfig.instagramProfileUrl);
   }, [hubConfig]);
 
   const playerSummary = useMemo(() => {
@@ -135,8 +154,42 @@ export function AdminSettingsTab({
   const handleSaveSettings = async (e?: FormEvent) => {
     if (e) e.preventDefault();
     if (savingConfig) return;
-    setSavingConfig(true);
     setConfigFeedback(null);
+
+    const socialFields: Array<{ label: string; value: string; example: string }> = [
+      {
+        label: 'Facebook Messenger link',
+        value: facebookMessengerUrl,
+        example: 'https://m.me/yourpage',
+      },
+      {
+        label: 'Instagram Message (DM) link',
+        value: instagramDmUrl,
+        example: 'https://ig.me/m/yourhandle',
+      },
+      {
+        label: 'Facebook Page link',
+        value: facebookPageUrl,
+        example: 'https://www.facebook.com/yourpage',
+      },
+      {
+        label: 'Instagram Profile link',
+        value: instagramProfileUrl,
+        example: 'https://www.instagram.com/yourhandle/',
+      },
+    ];
+    for (const field of socialFields) {
+      const trimmed = field.value.trim();
+      if (trimmed && !isSafeHttpUrl(trimmed)) {
+        setConfigFeedback({
+          type: 'error',
+          text: `${field.label} must be a valid https:// or http:// URL (e.g. ${field.example}).`,
+        });
+        return;
+      }
+    }
+
+    setSavingConfig(true);
     try {
       const parsedPct = Number(bonusPct);
       await saveHubPublicConfig(
@@ -150,12 +203,18 @@ export function AdminSettingsTab({
           installBonusWageringTerms: wageringTerms,
           standardCashoutTimeText: standardCashoutTime,
           bonusCashoutTimeText: bonusCashoutTime,
+          facebookPageUrl: facebookPageUrl.trim() || DEFAULT_SOCIAL_LINKS.facebookPageUrl,
+          instagramProfileUrl:
+            instagramProfileUrl.trim() || DEFAULT_SOCIAL_LINKS.instagramProfileUrl,
+          facebookMessengerUrl:
+            facebookMessengerUrl.trim() || DEFAULT_SOCIAL_LINKS.facebookMessengerUrl,
+          instagramDmUrl: instagramDmUrl.trim() || DEFAULT_SOCIAL_LINKS.instagramDmUrl,
         },
         adminEmail,
       );
       setConfigFeedback({
         type: 'success',
-        text: 'MILON Hub settings saved and synced live.',
+        text: 'MILON Hub settings & social/message links saved and synced live.',
       });
     } catch (err) {
       setConfigFeedback({
@@ -165,6 +224,17 @@ export function AdminSettingsTab({
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleResetSocialDefaults = () => {
+    setFacebookMessengerUrl(DEFAULT_SOCIAL_LINKS.facebookMessengerUrl);
+    setInstagramDmUrl(DEFAULT_SOCIAL_LINKS.instagramDmUrl);
+    setFacebookPageUrl(DEFAULT_SOCIAL_LINKS.facebookPageUrl);
+    setInstagramProfileUrl(DEFAULT_SOCIAL_LINKS.instagramProfileUrl);
+    setConfigFeedback({
+      type: 'success',
+      text: 'Default Facebook & Instagram links loaded. Click Save Links to publish.',
+    });
   };
 
   const handleUpdateClaim = async (claim: BonusClaimRecord, status: BonusClaimStatus) => {
@@ -248,6 +318,7 @@ export function AdminSettingsTab({
           {(
             [
               { id: 'all', label: 'All Sections' },
+              { id: 'social', label: 'Social & Message Links' },
               { id: 'players', label: 'Players' },
               { id: 'installs', label: 'Installations' },
               { id: 'bonus', label: 'App Bonus' },
@@ -282,6 +353,148 @@ export function AdminSettingsTab({
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{configFeedback.text}</span>
         </div>
+      )}
+
+      {/* 0. SOCIAL & MESSAGE LINKS (Facebook & Instagram) */}
+      {(section === 'all' || section === 'social') && (canManageChat || canManagePlatforms) && (
+        <section className="milon-glass rounded-2xl p-5 space-y-5 border-[#EC4899]/30">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div className="flex items-center gap-2.5">
+              <Link2 className="w-5 h-5 text-[#F472B6]" />
+              <div>
+                <h3 className="font-display text-base font-bold text-white">
+                  Social &amp; Message Links
+                </h3>
+                <p className="text-xs text-[#A6A8B8]">
+                  Update Facebook Messenger, Instagram DM, Facebook Page, and Instagram Profile
+                  URLs live across Header, Mobile Menu, Homepage, Footer, and Live Chat.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingConfig}
+                onClick={handleResetSocialDefaults}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 text-xs font-semibold text-[#DCD8EC] cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Defaults</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingConfig}
+                onClick={() => void handleSaveSettings()}
+                className="milon-btn-gold inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingConfig ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>Save Links</span>
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveSettings} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[
+              {
+                id: 'facebook-messenger' as const,
+                label: 'Facebook Messenger Link (Direct Message)',
+                hint: 'Example: https://m.me/vblinkcasinogames01',
+                placeholder: 'https://m.me/yourpage',
+                value: facebookMessengerUrl,
+                onChange: setFacebookMessengerUrl,
+                group: 'Contact MILON & Live Chat',
+              },
+              {
+                id: 'instagram-dm' as const,
+                label: 'Instagram DM / Message Link (Direct Message)',
+                hint: 'Example: https://ig.me/m/milongaminghub',
+                placeholder: 'https://ig.me/m/yourhandle',
+                value: instagramDmUrl,
+                onChange: setInstagramDmUrl,
+                group: 'Contact MILON',
+              },
+              {
+                id: 'facebook-page' as const,
+                label: 'Facebook Page Link',
+                hint: 'Example: https://www.facebook.com/vblinkcasinogames01',
+                placeholder: 'https://www.facebook.com/yourpage',
+                value: facebookPageUrl,
+                onChange: setFacebookPageUrl,
+                group: 'Follow MILON',
+              },
+              {
+                id: 'instagram-profile' as const,
+                label: 'Instagram Profile Link',
+                hint: 'Example: https://www.instagram.com/milongaminghub/',
+                placeholder: 'https://www.instagram.com/yourhandle/',
+                value: instagramProfileUrl,
+                onChange: setInstagramProfileUrl,
+                group: 'Follow MILON',
+              },
+            ].map((item) => {
+              const trimmed = item.value.trim();
+              const isValid = !trimmed || isSafeHttpUrl(trimmed);
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl bg-[#08090F] border border-white/10 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`admin-social-${item.id}`}
+                      className="inline-flex items-center gap-2 text-xs font-bold text-white"
+                    >
+                      <SocialBrandIcon id={item.id} className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </label>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9E99B5] whitespace-nowrap">
+                      {item.group}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      id={`admin-social-${item.id}`}
+                      type="url"
+                      maxLength={SOCIAL_URL_MAX_LENGTH}
+                      value={item.value}
+                      onChange={(e) => item.onChange(e.target.value)}
+                      placeholder={item.placeholder}
+                      className={`flex-1 min-w-0 rounded-xl bg-[#05040A] border px-3.5 py-2 text-xs text-white placeholder-[#6D6885] focus:outline-none ${
+                        isValid
+                          ? 'border-white/12 focus:border-[#FFD24A]'
+                          : 'border-[#EF4444]/70 focus:border-[#EF4444]'
+                      }`}
+                    />
+                    {trimmed && isValid && (
+                      <a
+                        href={trimmed}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Test ${item.label}`}
+                        aria-label={`Test ${item.label} in new tab`}
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-[#FFD24A] shrink-0 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+
+                  <p className={`text-[11px] ${isValid ? 'text-[#8C8FA3]' : 'text-[#FCA5A5]'}`}>
+                    {isValid
+                      ? item.hint
+                      : 'Enter a valid https:// or http:// URL (leaving empty restores default on save).'}
+                  </p>
+                </div>
+              );
+            })}
+            <button type="submit" className="hidden" aria-hidden="true" tabIndex={-1} />
+          </form>
+        </section>
       )}
 
       {/* 1. PLAYER MANAGEMENT OVERVIEW */}

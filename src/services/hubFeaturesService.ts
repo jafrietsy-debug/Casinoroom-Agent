@@ -25,6 +25,12 @@ import type {
   InstallStatsRecord,
 } from '../types';
 import {
+  DEFAULT_SOCIAL_LINKS,
+  SOCIAL_URL_MAX_LENGTH,
+  isSafeHttpUrl,
+  resolveSafeSocialUrl,
+} from '../config/socialLinks';
+import {
   detectBrowserName,
   detectInstallPlatform,
   getOrCreateInstallDeviceId,
@@ -44,6 +50,10 @@ export const DEFAULT_HUB_PUBLIC_CONFIG: HubPublicConfig = {
     'Standard platform wagering rules apply prior to cashout. Verified first-time installation bonus claimants qualify for exclusive 1–2 hour priority cashout processing.',
   standardCashoutTimeText: '24–48 hours',
   bonusCashoutTimeText: '1–2 hours',
+  facebookPageUrl: DEFAULT_SOCIAL_LINKS.facebookPageUrl,
+  instagramProfileUrl: DEFAULT_SOCIAL_LINKS.instagramProfileUrl,
+  facebookMessengerUrl: DEFAULT_SOCIAL_LINKS.facebookMessengerUrl,
+  instagramDmUrl: DEFAULT_SOCIAL_LINKS.instagramDmUrl,
   updatedByEmail: '',
   updatedAt: null,
 };
@@ -112,6 +122,19 @@ function mapHubConfig(raw: Record<string, unknown> | undefined): HubPublicConfig
       typeof raw.bonusCashoutTimeText === 'string' && raw.bonusCashoutTimeText.trim()
         ? raw.bonusCashoutTimeText.trim()
         : DEFAULT_HUB_PUBLIC_CONFIG.bonusCashoutTimeText,
+    facebookPageUrl: resolveSafeSocialUrl(
+      raw.facebookPageUrl,
+      DEFAULT_SOCIAL_LINKS.facebookPageUrl,
+    ),
+    instagramProfileUrl: resolveSafeSocialUrl(
+      raw.instagramProfileUrl,
+      DEFAULT_SOCIAL_LINKS.instagramProfileUrl,
+    ),
+    facebookMessengerUrl: resolveSafeSocialUrl(
+      raw.facebookMessengerUrl,
+      DEFAULT_SOCIAL_LINKS.facebookMessengerUrl,
+    ),
+    instagramDmUrl: resolveSafeSocialUrl(raw.instagramDmUrl, DEFAULT_SOCIAL_LINKS.instagramDmUrl),
     updatedByEmail: String(raw.updatedByEmail || ''),
     updatedAt: toDate(raw.updatedAt),
   };
@@ -227,6 +250,36 @@ export async function saveHubPublicConfig(
   adminEmail: string,
 ): Promise<void> {
   const path = 'app_settings/public_config';
+  const sanitizeSocialField = (raw: string, label: string, fallback: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    if (trimmed.length > SOCIAL_URL_MAX_LENGTH || !isSafeHttpUrl(trimmed)) {
+      throw new Error(
+        `${label} must be a valid http:// or https:// URL (max ${SOCIAL_URL_MAX_LENGTH} characters).`,
+      );
+    }
+    return trimmed;
+  };
+  const facebookPageUrl = sanitizeSocialField(
+    config.facebookPageUrl,
+    'Facebook Page link',
+    DEFAULT_SOCIAL_LINKS.facebookPageUrl,
+  );
+  const instagramProfileUrl = sanitizeSocialField(
+    config.instagramProfileUrl,
+    'Instagram Profile link',
+    DEFAULT_SOCIAL_LINKS.instagramProfileUrl,
+  );
+  const facebookMessengerUrl = sanitizeSocialField(
+    config.facebookMessengerUrl,
+    'Facebook Messenger link',
+    DEFAULT_SOCIAL_LINKS.facebookMessengerUrl,
+  );
+  const instagramDmUrl = sanitizeSocialField(
+    config.instagramDmUrl,
+    'Instagram DM link',
+    DEFAULT_SOCIAL_LINKS.instagramDmUrl,
+  );
   try {
     await setDoc(doc(db, 'app_settings', 'public_config'), {
       id: 'public_config',
@@ -245,6 +298,10 @@ export async function saveHubPublicConfig(
         80,
       ),
       bonusCashoutTimeText: (config.bonusCashoutTimeText.trim() || '1–2 hours').slice(0, 80),
+      facebookPageUrl,
+      instagramProfileUrl,
+      facebookMessengerUrl,
+      instagramDmUrl,
       updatedByEmail: adminEmail.trim().toLowerCase(),
       updatedAt: serverTimestamp(),
     });

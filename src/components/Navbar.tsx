@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Gift, Menu, MessageSquare, X } from 'lucide-react';
 import { PageView } from '../types';
+import type { SocialLinksConfig } from '../config/socialLinks';
 import { MILON_HEADER_LOGO } from './BrandAssets';
 import { PWAInstallButton } from './PWAInstallButton';
 import { HeaderSocialBar, MobileDrawerSocialSection } from './SocialBrandLinks';
 
 interface NavbarProps {
   currentPage: PageView;
+  socialLinks?: Partial<SocialLinksConfig>;
   onNavigate: (page: PageView) => void;
   onOpenChat: () => void;
   onContactAction?: (linkId: string) => void;
@@ -23,6 +25,7 @@ const NAV_ITEMS: { id: PageView; label: string }[] = [
 
 export function Navbar({
   currentPage,
+  socialLinks,
   onNavigate,
   onOpenChat,
   onContactAction,
@@ -115,7 +118,7 @@ export function Navbar({
               )}
             </>
           )}
-          <HeaderSocialBar onContactClick={onContactAction} />
+          <HeaderSocialBar socialLinks={socialLinks} onContactClick={onContactAction} />
           <button
             type="button"
             onClick={onOpenChat}
@@ -162,7 +165,7 @@ export function Navbar({
               </button>
             );
           })}
-          <MobileDrawerSocialSection onContactClick={onContactAction} />
+          <MobileDrawerSocialSection socialLinks={socialLinks} onContactClick={onContactAction} />
           {currentPage !== 'admin' && (
             <div className="pt-2 flex flex-wrap items-center gap-2">
               <PWAInstallButton compact onOpenInstallModal={() => {

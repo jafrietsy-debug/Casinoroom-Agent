@@ -112,6 +112,10 @@ export interface HubPublicConfig {
   installBonusWageringTerms: string;
   standardCashoutTimeText: string;
   bonusCashoutTimeText: string;
+  facebookPageUrl: string;
+  instagramProfileUrl: string;
+  facebookMessengerUrl: string;
+  instagramDmUrl: string;
   updatedByEmail: string;
   updatedAt: Date | null;
 }

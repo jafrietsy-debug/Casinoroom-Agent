@@ -1,9 +1,10 @@
 import { useId } from 'react';
 import { ExternalLink, MessageCircle } from 'lucide-react';
 import {
-  CONTACT_MILON_LINKS,
-  FOLLOW_MILON_LINKS,
   SocialLinkItem,
+  SocialLinksConfig,
+  resolveContactLinks,
+  resolveFollowLinks,
 } from '../config/socialLinks';
 
 export function SocialBrandIcon({ id, className = 'w-4 h-4' }: { id: SocialLinkItem['id']; className?: string }) {
@@ -86,7 +87,16 @@ export function SocialBrandIcon({ id, className = 'w-4 h-4' }: { id: SocialLinkI
  * Compact header social bar for desktop screens:
  * Keeps "Follow MILON" (profiles) and "Contact MILON" (direct messages) visually and semantically separated.
  */
-export function HeaderSocialBar({ onContactClick }: { onContactClick?: (linkId: string) => void }) {
+export function HeaderSocialBar({
+  socialLinks,
+  onContactClick,
+}: {
+  socialLinks?: Partial<SocialLinksConfig>;
+  onContactClick?: (linkId: string) => void;
+}) {
+  const followLinks = resolveFollowLinks(socialLinks);
+  const contactLinks = resolveContactLinks(socialLinks);
+
   return (
     <div className="hidden lg:flex items-center gap-2.5 xl:gap-3 shrink-0">
       <div
@@ -97,7 +107,7 @@ export function HeaderSocialBar({ onContactClick }: { onContactClick?: (linkId: 
         <span className="text-[10px] font-bold uppercase tracking-wider text-[#B4B0C8] pr-0.5 whitespace-nowrap">
           Follow MILON
         </span>
-        {FOLLOW_MILON_LINKS.map((link) => (
+        {followLinks.map((link) => (
           <a
             key={link.id}
             href={link.href}
@@ -120,7 +130,7 @@ export function HeaderSocialBar({ onContactClick }: { onContactClick?: (linkId: 
         <span className="text-[10px] font-bold uppercase tracking-wider text-[#F472B6] pr-0.5 whitespace-nowrap">
           Contact MILON
         </span>
-        {CONTACT_MILON_LINKS.map((link) => (
+        {contactLinks.map((link) => (
           <a
             key={link.id}
             href={link.href}
@@ -144,10 +154,15 @@ export function HeaderSocialBar({ onContactClick }: { onContactClick?: (linkId: 
  * Separates Follow MILON and Contact MILON cleanly inside the mobile menu.
  */
 export function MobileDrawerSocialSection({
+  socialLinks,
   onContactClick,
 }: {
+  socialLinks?: Partial<SocialLinksConfig>;
   onContactClick?: (linkId: string) => void;
 }) {
+  const followLinks = resolveFollowLinks(socialLinks);
+  const contactLinks = resolveContactLinks(socialLinks);
+
   return (
     <div className="pt-3 mt-2 border-t border-white/10 grid grid-cols-1 gap-3">
       <div className="space-y-1.5">
@@ -155,7 +170,7 @@ export function MobileDrawerSocialSection({
           Follow MILON
         </p>
         <div className="grid grid-cols-2 gap-2">
-          {FOLLOW_MILON_LINKS.map((link) => (
+          {followLinks.map((link) => (
             <a
               key={link.id}
               href={link.href}
@@ -176,7 +191,7 @@ export function MobileDrawerSocialSection({
           Contact MILON
         </p>
         <div className="grid grid-cols-2 gap-2">
-          {CONTACT_MILON_LINKS.map((link) => (
+          {contactLinks.map((link) => (
             <a
               key={link.id}
               href={link.href}
@@ -200,10 +215,15 @@ export function MobileDrawerSocialSection({
  * Homepage separated cards for Follow MILON (social profiles) and Contact MILON (direct messages).
  */
 export function HomepageSocialSection({
+  socialLinks,
   onContactClick,
 }: {
+  socialLinks?: Partial<SocialLinksConfig>;
   onContactClick?: (linkId: string) => void;
 }) {
+  const followLinks = resolveFollowLinks(socialLinks);
+  const contactLinks = resolveContactLinks(socialLinks);
+
   return (
     <section
       aria-label="Follow and Contact MILON"
@@ -225,7 +245,7 @@ export function HomepageSocialSection({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {FOLLOW_MILON_LINKS.map((link) => (
+            {followLinks.map((link) => (
               <a
                 key={link.id}
                 href={link.href}
@@ -267,7 +287,7 @@ export function HomepageSocialSection({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {CONTACT_MILON_LINKS.map((link) => (
+            {contactLinks.map((link) => (
               <a
                 key={link.id}
                 href={link.href}
@@ -302,10 +322,15 @@ export function HomepageSocialSection({
  * Footer separated strip keeping Follow MILON and Contact MILON in distinct groups.
  */
 export function FooterSocialSection({
+  socialLinks,
   onContactClick,
 }: {
+  socialLinks?: Partial<SocialLinksConfig>;
   onContactClick?: (linkId: string) => void;
 }) {
+  const followLinks = resolveFollowLinks(socialLinks);
+  const contactLinks = resolveContactLinks(socialLinks);
+
   return (
     <div className="mt-8 pt-6 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-6">
       <div className="space-y-2.5">
@@ -313,7 +338,7 @@ export function FooterSocialSection({
           Follow MILON
         </h3>
         <div className="flex flex-wrap gap-2.5">
-          {FOLLOW_MILON_LINKS.map((link) => (
+          {followLinks.map((link) => (
             <a
               key={link.id}
               href={link.href}
@@ -335,7 +360,7 @@ export function FooterSocialSection({
           Contact MILON
         </h3>
         <div className="flex flex-wrap gap-2.5">
-          {CONTACT_MILON_LINKS.map((link) => (
+          {contactLinks.map((link) => (
             <a
               key={link.id}
               href={link.href}

@@ -621,6 +621,7 @@ export default function App() {
       <div className="min-h-screen flex flex-col bg-[#05040A] text-[#F8F7FC] overflow-x-clip">
         <Navbar
           currentPage={currentPage}
+          socialLinks={hubConfig}
           onNavigate={handleNavigate}
           onOpenChat={() => handleOpenChat()}
           onContactAction={handleContactAction}
@@ -636,6 +637,7 @@ export default function App() {
           {currentPage === 'home' && (
             <HomePage
               platforms={platforms}
+              socialLinks={hubConfig}
               onNavigate={handleNavigate}
               onOpenChat={handleOpenChat}
               onContactAction={handleContactAction}
@@ -663,6 +665,7 @@ export default function App() {
         </main>
 
         <Footer
+          socialLinks={hubConfig}
           onNavigate={handleNavigate}
           onOpenChat={() => handleOpenChat()}
           onContactAction={handleContactAction}
@@ -697,6 +700,7 @@ export default function App() {
               onEnable: handleEnablePlayerPush,
               onDisable: handleDisablePlayerPush,
             }}
+            socialLinks={hubConfig}
             onOpenBenefits={(tab = 'bonus') => {
               setBenefitsTab(tab);
               setBenefitsOpen(true);
