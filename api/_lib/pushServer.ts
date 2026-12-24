@@ -23,6 +23,7 @@ export interface PushDispatchResult {
   sentCount: number;
   failedCount: number;
   removedInvalidCount: number;
+  errorCodes?: string[];
   deduplicated?: boolean;
   code?: string;
   error?: string;
@@ -39,16 +40,41 @@ const INVALID_TOKEN_CODES = new Set([
 
 let cachedConfig: AppletFirebaseConfig | null = null;
 
+const FALLBACK_PUBLIC_CONFIG: AppletFirebaseConfig = {
+  projectId: 'gen-lang-client-0874034779',
+  firestoreDatabaseId: 'ai-studio-2c6eb080-0bb0-411d-bf9b-3f68b6bc1a43',
+  webPushVapidKey:
+    'BMtgcYJOp_A7f_8MTPdfcswlQ5jzcUqCpkj7sl5fpaVQS9ylXctCYri2BuPbZnX7f4U-xGBzcWlB3jL1hPNxUG0',
+};
+
 function readAppletConfig(): AppletFirebaseConfig {
   if (cachedConfig) return cachedConfig;
-  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  const raw = fs.readFileSync(configPath, 'utf8');
-  const parsed = JSON.parse(raw) as AppletFirebaseConfig;
-  if (!parsed.projectId) {
-    throw new Error('Missing projectId in firebase-applet-config.json');
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../firebase-applet-config.json'),
+  ];
+  for (const configPath of candidatePaths) {
+    try {
+      if (fs.existsSync(configPath)) {
+        const raw = fs.readFileSync(configPath, 'utf8');
+        const parsed = JSON.parse(raw) as AppletFirebaseConfig;
+        if (parsed.projectId) {
+          cachedConfig = parsed;
+          return parsed;
+        }
+      }
+    } catch {
+      // Try next path or public fallback
+    }
   }
-  cachedConfig = parsed;
-  return parsed;
+  cachedConfig = {
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || FALLBACK_PUBLIC_CONFIG.projectId,
+    firestoreDatabaseId:
+      process.env.FIREBASE_DATABASE_ID?.trim() || FALLBACK_PUBLIC_CONFIG.firestoreDatabaseId,
+    webPushVapidKey:
+      process.env.VITE_FIREBASE_VAPID_KEY?.trim() || FALLBACK_PUBLIC_CONFIG.webPushVapidKey,
+  };
+  return cachedConfig;
 }
 
 function normalizeEmailKey(email: string): string {
@@ -364,7 +390,12 @@ async function sendMulticastAndPrune(
     badge?: string;
     origin?: string;
   },
-): Promise<{ sentCount: number; failedCount: number; removedInvalidCount: number }> {
+): Promise<{
+  sentCount: number;
+  failedCount: number;
+  removedInvalidCount: number;
+  errorCodes: string[];
+}> {
   const tokenToDocIds = new Map<string, string[]>();
   for (const docSnap of subscriptionDocs) {
     const token = String(docSnap.get('token') || '').trim();
@@ -376,7 +407,7 @@ async function sendMulticastAndPrune(
 
   const tokens = Array.from(tokenToDocIds.keys());
   if (tokens.length === 0) {
-    return { sentCount: 0, failedCount: 0, removedInvalidCount: 0 };
+    return { sentCount: 0, failedCount: 0, removedInvalidCount: 0, errorCodes: [] };
   }
 
   const messaging = getMessaging(app);
@@ -417,6 +448,8 @@ async function sendMulticastAndPrune(
         badge: absoluteBadge,
         tag,
         renotify: true,
+        requireInteraction: payload.role === 'admin',
+        vibrate: [200, 100, 200],
         timestamp: nowTs,
       },
       fcmOptions: {
@@ -426,11 +459,16 @@ async function sendMulticastAndPrune(
   });
 
   const invalidDocIds: string[] = [];
+  const errorCodeSet = new Set<string>();
   response.responses.forEach((res, idx) => {
-    if (!res.success && res.error?.code && INVALID_TOKEN_CODES.has(res.error.code)) {
-      const badToken = tokens[idx];
-      const docIds = tokenToDocIds.get(badToken) || [];
-      invalidDocIds.push(...docIds);
+    if (!res.success) {
+      const code = res.error?.code || 'messaging/unknown-error';
+      errorCodeSet.add(code);
+      if (INVALID_TOKEN_CODES.has(code)) {
+        const badToken = tokens[idx];
+        const docIds = tokenToDocIds.get(badToken) || [];
+        invalidDocIds.push(...docIds);
+      }
     }
   });
 
@@ -446,6 +484,7 @@ async function sendMulticastAndPrune(
     sentCount: response.successCount,
     failedCount: response.failureCount,
     removedInvalidCount: invalidDocIds.length,
+    errorCodes: Array.from(errorCodeSet).slice(0, 5),
   };
 }
 
@@ -552,21 +591,6 @@ export async function handleNotifyAdmin(
       };
     }
 
-    const receiptId = `admin_${playerId}_${messageId}`;
-    const claimed = await claimReceiptLock(db, receiptId, 'admin', playerId, messageId);
-    if (!claimed) {
-      return {
-        status: 200,
-        result: {
-          ok: true,
-          sentCount: 0,
-          failedCount: 0,
-          removedInvalidCount: 0,
-          deduplicated: true,
-        },
-      };
-    }
-
     const subSnap = await db
       .collection('push_subscriptions')
       .where('role', '==', 'admin')
@@ -598,6 +622,34 @@ export async function handleNotifyAdmin(
         batch.delete(badDoc.ref);
       }
       await batch.commit().catch(() => {});
+    }
+
+    if (authorizedDocs.length === 0) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: revokedDocs.length,
+          code: 'NO_DEVICES',
+        },
+      };
+    }
+
+    const receiptId = `admin_${playerId}_${messageId}`;
+    const claimed = await claimReceiptLock(db, receiptId, 'admin', playerId, messageId);
+    if (!claimed) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          deduplicated: true,
+        },
+      };
     }
 
     const convData = convSnap.data() || {};
@@ -886,14 +938,14 @@ export async function handleAdminTestPush(
     });
 
     if (dispatch.sentCount === 0 && dispatch.failedCount > 0) {
+      const codeSummary = dispatch.errorCodes.length > 0 ? ` (${dispatch.errorCodes.join(', ')})` : '';
       return {
         status: 502,
         result: {
           ok: false,
           ...dispatch,
-          code: 'FCM_SEND_FAILED',
-          error:
-            'FCM rejected the device token (stale token removed if invalid). Click Disable then Enable Notifications to refresh your token.',
+          code: dispatch.errorCodes[0] || 'FCM_SEND_FAILED',
+          error: `FCM rejected the device token${codeSummary}. Click Disable then Enable Notifications to refresh your token.`,
         },
       };
     }

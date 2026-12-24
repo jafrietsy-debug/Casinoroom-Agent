@@ -1,0 +1,16 @@
+{
+  "name": "milon-whatsapp-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone WhatsApp Cloud API Swipe-Reply backend for MILON Gaming Hub (milon-whatsapp-support)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "check": "node --check api/health.js && node --check api/whatsapp/webhook.js && node --check api/bridge/player-message.js && node --check api/bridge/replies.js && node --check lib/firebase.js && node --check lib/whatsapp.js && node --check lib/security.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.1.0"
+  }
+}

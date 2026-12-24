@@ -134,19 +134,23 @@ async function showMilonNotification(
       ? `/admin${data.playerId ? `?playerId=${encodeURIComponent(data.playerId)}` : ''}`
       : `/?openChat=1${data.playerId ? `&playerId=${encodeURIComponent(data.playerId)}` : ''}`);
   const defaultIcon = role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
+  const absoluteIcon = new URL(data.icon || defaultIcon, self.location.origin).href;
+  const absoluteBadge = new URL(data.badge || defaultIcon, self.location.origin).href;
   const parsedTs = Number(data.timestamp);
   const timestamp = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
 
   const options: NotificationOptions & {
     renotify?: boolean;
     timestamp?: number;
+    vibrate?: number[];
     actions?: Array<{ action: string; title: string }>;
   } = {
     body,
-    icon: data.icon || defaultIcon,
-    badge: data.badge || defaultIcon,
+    icon: absoluteIcon,
+    badge: absoluteBadge,
     tag,
     renotify: true,
+    requireInteraction: role === 'admin',
     timestamp,
     actions: [{ action: 'open_chat', title: 'Open Chat' }],
     data: {
@@ -157,7 +161,9 @@ async function showMilonNotification(
     },
   };
 
-  if (!prefs.soundEnabled) {
+  if (prefs.soundEnabled) {
+    options.vibrate = [200, 100, 200];
+  } else {
     options.silent = true;
   }
 
@@ -166,8 +172,8 @@ async function showMilonNotification(
   } catch {
     return self.registration.showNotification(title, {
       body,
-      icon: data.icon || defaultIcon,
-      badge: data.badge || defaultIcon,
+      icon: absoluteIcon,
+      badge: absoluteBadge,
       tag,
       silent: !prefs.soundEnabled,
       data: options.data,

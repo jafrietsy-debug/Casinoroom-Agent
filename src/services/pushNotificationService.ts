@@ -722,11 +722,18 @@ export function subscribeForegroundPushMessages(params: {
     const parsedTs = Number(data.timestamp);
     const timestamp = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
 
-    const options: NotificationOptions & { timestamp?: number } = {
+    const options: NotificationOptions & {
+      timestamp?: number;
+      renotify?: boolean;
+      vibrate?: number[];
+    } = {
       body,
       icon: data.icon || defaultIcon,
       badge: data.badge || defaultIcon,
       tag,
+      renotify: true,
+      requireInteraction: params.role === 'admin',
+      vibrate: [200, 100, 200],
       timestamp,
       data: {
         url: data.url || (params.role === 'admin' ? '/admin' : '/?openChat=1'),
@@ -736,7 +743,17 @@ export function subscribeForegroundPushMessages(params: {
       },
     };
 
-    await swReg.showNotification(title, options);
+    try {
+      await swReg.showNotification(title, options);
+    } catch {
+      await swReg.showNotification(title, {
+        body,
+        icon: data.icon || defaultIcon,
+        badge: data.badge || defaultIcon,
+        tag,
+        data: options.data,
+      });
+    }
   };
 
   isSupported()

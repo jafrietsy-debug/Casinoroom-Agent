@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// Hardened default-deny rules for the separate `milon-whatsapp-support` project.
+// All reads and writes go through the trusted backend API using Firebase Admin SDK
+// (which enforces signature verification, admin allowlists, and bridge authentication).
+// No public or direct client access is allowed.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
