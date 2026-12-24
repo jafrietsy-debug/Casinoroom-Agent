@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
-import { getAdminServices } from './pushServer.ts';
+import { getAdminServices } from './pushServer.js';
 
 const PLAYER_ID_REGEX = /^milon_[a-zA-Z0-9]{18,48}$/;
 const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{8,80}$/;
