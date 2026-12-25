@@ -19,9 +19,12 @@ const CONFIG_DOC_PATH = ['ai_agent_config', 'default'] as const;
 const TRAINING_CACHE_TTL_MS = 30_000;
 const HUB_CACHE_TTL_MS = 60_000;
 const MAX_RULES = 30;
+const DEFAULT_ADMIN_PAUSE_MINUTES = 5;
+const ROUND_RESET_MS = 30 * 60 * 1000;
 
 export type AiModelOption = typeof DEFAULT_FAST_MODEL | typeof SMART_MODEL;
 export type AiRuleMode = 'instant' | 'ai';
+export type AiReplyScope = 'all' | 'new_only';
 
 export interface AiTrainingRule {
   id: string;
@@ -34,6 +37,9 @@ export interface AiTrainingRule {
 
 export interface AiTrainingConfig {
   enabled: boolean;
+  replyScope: AiReplyScope;
+  adminPauseMinutes: number;
+  englishOnly: boolean;
   maxReplies: number;
   model: AiModelOption;
   customInstructions: string;
@@ -45,10 +51,13 @@ export interface AiTrainingConfig {
 
 export const DEFAULT_AI_TRAINING_CONFIG: AiTrainingConfig = {
   enabled: true,
+  replyScope: 'all',
+  adminPauseMinutes: DEFAULT_ADMIN_PAUSE_MINUTES,
+  englishOnly: true,
   maxReplies: MAX_AI_REPLIES,
   model: DEFAULT_FAST_MODEL,
   customInstructions:
-    'Be warm, polite, and concise. Match the player language (Roman Urdu, English, Urdu, etc.). For account creation, deposits, bonuses, or cashouts, acknowledge clearly and let them know our live Admin team will handle processing.',
+    'Always communicate strictly in clear, polite, natural English only. Never reply in Urdu, Roman Urdu, Hindi, or any other language. For account creation, deposits, bonuses, or cashouts, acknowledge clearly and let the player know our live Admin team will handle processing.',
   handoffMessage:
     'A live human Admin support agent will take over from here and reply to you shortly.',
   rules: [],
@@ -73,6 +82,8 @@ interface AiAgentStateDoc {
   replyCount?: number;
   handledMessageIds?: string[];
   handedOff?: boolean;
+  lastReplyAt?: Timestamp | Date;
+  updatedAt?: Timestamp | Date;
 }
 
 let cachedAiClient: GoogleGenAI | null = null;
@@ -155,8 +166,18 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
     if (clean) rules.push(clean);
   }
 
+  const replyScope: AiReplyScope = obj.replyScope === 'new_only' ? 'new_only' : 'all';
+  const rawPause = Number(obj.adminPauseMinutes);
+  const adminPauseMinutes = Number.isFinite(rawPause)
+    ? Math.min(120, Math.max(0, Math.round(rawPause)))
+    : DEFAULT_ADMIN_PAUSE_MINUTES;
+  const englishOnly = obj.englishOnly !== false;
+
   return {
     enabled: obj.enabled !== false,
+    replyScope,
+    adminPauseMinutes,
+    englishOnly,
     maxReplies,
     model,
     customInstructions,
@@ -376,9 +397,13 @@ function buildSystemInstruction(
   const maxReplies = config.maxReplies;
   const isFinalReply = replyNumber >= maxReplies;
 
+  const languageRule = config.englishOnly
+    ? 'LANGUAGE RULE (STRICT): ALWAYS reply in clear, natural ENGLISH ONLY. NEVER reply in Urdu, Roman Urdu, Hindi, or any other language — even if the player writes in another language or any training note uses another language. Always translate your reply into English.'
+    : 'Reply in the same language and style the player used (English, Roman Urdu, Urdu, etc.).';
+
   const parts = [
     'You are the friendly MILON Gaming Hub Live Chat AI Support Assistant.',
-    'Always reply in the exact same language and style the player used (Roman Urdu if Roman Urdu, English if English, Urdu if Urdu).',
+    languageRule,
     'Keep every reply short, clear, and helpful — maximum 2 concise sentences.',
     'Never ask for passwords, card numbers, OTPs, CVVs, or private account credentials.',
     'Never claim a deposit, bonus, account creation, or cashout is already approved or credited — live human Admin handles processing.',
@@ -604,13 +629,39 @@ export async function handleAiAgentReply(
       };
     }
 
-    const humanAdminActive = historySnap.docs.some((doc) => {
+    let lastHumanAdminMs: number | null = null;
+    for (const doc of historySnap.docs) {
       const d = doc.data();
-      return d.sender === 'admin' && d.platformContext !== AI_AGENT_CONTEXT;
-    });
+      if (d.sender === 'admin' && d.platformContext !== AI_AGENT_CONTEXT) {
+        const ms = messageTimestampToMs(d.createdAt);
+        if (ms !== null && (lastHumanAdminMs === null || ms > lastHumanAdminMs)) {
+          lastHumanAdminMs = ms;
+        } else if (lastHumanAdminMs === null) {
+          lastHumanAdminMs = Date.now();
+        }
+      }
+    }
 
-    if (humanAdminActive) {
+    const nowMs = Date.now();
+    if (config.replyScope === 'new_only' && lastHumanAdminMs !== null) {
       void markHandedOff(db, playerId);
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          skipped: true,
+          reason: 'HUMAN_ADMIN_ACTIVE',
+        },
+      };
+    }
+
+    const pauseWindowMs = config.adminPauseMinutes * 60 * 1000;
+    if (
+      config.replyScope === 'all' &&
+      pauseWindowMs > 0 &&
+      lastHumanAdminMs !== null &&
+      nowMs - lastHumanAdminMs < pauseWindowMs
+    ) {
       return {
         status: 200,
         result: {
@@ -647,7 +698,7 @@ export async function handleAiAgentReply(
       const snap = await tx.get(stateRef);
       const data = (snap.exists ? snap.data() || {} : {}) as AiAgentStateDoc;
 
-      if (data.handedOff === true) {
+      if (config.replyScope === 'new_only' && data.handedOff === true) {
         return { claimed: false, reason: 'HUMAN_ADMIN_ACTIVE' };
       }
 
@@ -656,13 +707,28 @@ export async function handleAiAgentReply(
         return { claimed: false, reason: 'ALREADY_HANDLED' };
       }
 
-      const count = typeof data.replyCount === 'number' ? data.replyCount : 0;
+      const lastReplyMs =
+        messageTimestampToMs(data.lastReplyAt) ?? messageTimestampToMs(data.updatedAt);
+      const adminRepliedSinceLastAi =
+        lastHumanAdminMs !== null && lastReplyMs !== null && lastHumanAdminMs > lastReplyMs;
+      const inactiveRoundExpired =
+        lastReplyMs !== null && nowMs - lastReplyMs > ROUND_RESET_MS;
+
+      const shouldResetRound =
+        config.replyScope === 'all' &&
+        (adminRepliedSinceLastAi || inactiveRoundExpired);
+
+      const count = shouldResetRound
+        ? 0
+        : typeof data.replyCount === 'number'
+          ? data.replyCount
+          : 0;
       if (count >= config.maxReplies) {
         return { claimed: false, reason: 'LIMIT_REACHED' };
       }
 
       const nextCount = count + 1;
-      const nextHandled = [...handled, messageId].slice(-10);
+      const nextHandled = [...handled, messageId].slice(-15);
 
       tx.set(
         stateRef,
@@ -671,6 +737,7 @@ export async function handleAiAgentReply(
           replyCount: nextCount,
           handledMessageIds: nextHandled,
           handedOff: false,
+          lastReplyAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },
@@ -732,8 +799,8 @@ export async function handleAiAgentReply(
       };
     }
 
-    // Re-check for human Admin takeover only if we waited on the LLM (instant rules finish in <300ms)
-    if (generated.replyMode === 'ai') {
+    // Re-check for human Admin takeover only if we waited on the LLM and Admin pause is enabled
+    if (generated.replyMode === 'ai' && (config.replyScope === 'new_only' || pauseWindowMs > 0)) {
       const checkSnap = await convRef
         .collection('messages')
         .orderBy('createdAt', 'desc')
@@ -743,11 +810,16 @@ export async function handleAiAgentReply(
       const adminTookOver = Boolean(
         checkSnap?.docs.some((doc) => {
           const d = doc.data();
-          return d.sender === 'admin' && d.platformContext !== AI_AGENT_CONTEXT;
+          if (d.sender !== 'admin' || d.platformContext === AI_AGENT_CONTEXT) return false;
+          if (config.replyScope === 'new_only') return true;
+          const ms = messageTimestampToMs(d.createdAt);
+          return ms !== null && Date.now() - ms < pauseWindowMs;
         }),
       );
       if (adminTookOver) {
-        await markHandedOff(db, playerId);
+        if (config.replyScope === 'new_only') {
+          await markHandedOff(db, playerId);
+        }
         return {
           status: 200,
           result: {
@@ -901,6 +973,9 @@ export async function handleSaveAiTrainingConfig(
       .doc(CONFIG_DOC_PATH[1])
       .set({
         enabled: clean.enabled,
+        replyScope: clean.replyScope,
+        adminPauseMinutes: clean.adminPauseMinutes,
+        englishOnly: clean.englishOnly,
         maxReplies: clean.maxReplies,
         model: clean.model,
         customInstructions: clean.customInstructions,

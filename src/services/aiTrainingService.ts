@@ -2,6 +2,7 @@ import { auth } from '../firebase';
 
 export type AiModelOption = 'gemini-3.5-flash-lite' | 'gemini-helium';
 export type AiRuleMode = 'instant' | 'ai';
+export type AiReplyScope = 'all' | 'new_only';
 
 export interface AiTrainingRule {
   id: string;
@@ -14,6 +15,9 @@ export interface AiTrainingRule {
 
 export interface AiTrainingConfig {
   enabled: boolean;
+  replyScope: AiReplyScope;
+  adminPauseMinutes: number;
+  englishOnly: boolean;
   maxReplies: number;
   model: AiModelOption;
   customInstructions: string;

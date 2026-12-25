@@ -16,6 +16,7 @@ import {
   saveAiTrainingConfig,
   testAiTrainingReply,
   type AiModelOption,
+  type AiReplyScope,
   type AiRuleMode,
   type AiTrainingConfig,
   type AiTrainingRule,
@@ -24,10 +25,13 @@ import {
 
 const DEFAULT_CONFIG: AiTrainingConfig = {
   enabled: true,
+  replyScope: 'all',
+  adminPauseMinutes: 5,
+  englishOnly: true,
   maxReplies: 3,
   model: 'gemini-3.5-flash-lite',
   customInstructions:
-    'Be warm, polite, and concise. Match the player language (Roman Urdu, English, Urdu, etc.). For account creation, deposits, bonuses, or cashouts, acknowledge clearly and let them know our live Admin team will handle processing.',
+    'Always communicate strictly in clear, polite, natural English only. Never reply in Urdu, Roman Urdu, Hindi, or any other language. For account creation, deposits, bonuses, or cashouts, acknowledge clearly and let the player know our live Admin team will handle processing.',
   handoffMessage:
     'A live human Admin support agent will take over from here and reply to you shortly.',
   rules: [],
@@ -36,10 +40,10 @@ const DEFAULT_CONFIG: AiTrainingConfig = {
 const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
   {
     enabled: true,
-    title: 'Greeting / Salam',
+    title: 'Greeting / Hello',
     triggerKeywords: 'salam, assalam, hi, hello, hey, aoa',
     replyGuidance:
-      'Walaikum Assalam! Welcome to MILON Gaming Hub. Batayein aapko new account, deposit, bonus ya cashout mein kis cheez ki help chahiye?',
+      'Hello! Welcome to MILON Gaming Hub. How can we assist you today with a new account, deposit, bonus, or cashout?',
     mode: 'instant',
   },
   {
@@ -47,7 +51,7 @@ const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
     title: 'New Account / Game ID',
     triggerKeywords: 'account, new id, game id, signup, register, create id, id banwani',
     replyGuidance:
-      'Ji bilkul! Apna favorite game name bata dein (jaise Orion Stars, Fire Kirin, Juwa, Game Vault) — hamari live Admin team aapka account foran ready kar degi.',
+      'Sure! Please share your preferred game name (e.g., Orion Stars, Fire Kirin, Juwa, or Game Vault) and our live Admin team will set up your account right away.',
     mode: 'instant',
   },
   {
@@ -55,15 +59,15 @@ const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
     title: 'Deposit / Recharge',
     triggerKeywords: 'deposit, load, recharge, top up, add money, payment, cashapp, chime, zelle',
     replyGuidance:
-      'Deposit details aur payment confirmation hamari live Admin team provide aur verify karti hai. Aap kis game aur kitni amount se start karna chahte hain?',
+      'Our live Admin team provides payment details and confirms all deposits. Which game platform and deposit amount would you like to start with?',
     mode: 'ai',
   },
   {
     enabled: true,
     title: 'Cashout / Withdraw',
-    triggerKeywords: 'cashout, withdraw, redeem, payout, nikalo, withdrawal',
+    triggerKeywords: 'cashout, withdraw, redeem, payout, withdrawal',
     replyGuidance:
-      'Aapki cashout request live Admin team process karegi. Kindly apna game name, username aur cashout amount bhej dein taake team jaldi check kar sake.',
+      'Our live Admin team processes all cashout requests. Please share your game name, username, and cashout amount so our team can review it quickly.',
     mode: 'ai',
   },
 ];
@@ -257,14 +261,14 @@ export function AdminAiAgentTab() {
       )}
 
       {/* Core Controls */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* Auto-reply On/Off */}
         <div className="milon-glass rounded-2xl p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-sm font-bold text-white">AI Auto-Reply</p>
             <p className="text-xs text-[#A5A0BD]">
               {config.enabled
-                ? 'Active for new player chats'
+                ? 'Active for player Live Chat'
                 : 'Paused — Admin handles all replies'}
             </p>
           </div>
@@ -281,10 +285,50 @@ export function AdminAiAgentTab() {
           </button>
         </div>
 
-        {/* Max Replies per player */}
+        {/* Who AI replies to */}
         <div className="milon-glass rounded-2xl p-4 space-y-2">
           <label className="block text-sm font-bold text-white">
-            Max Replies per Player
+            Reply Audience
+          </label>
+          <select
+            value={config.replyScope}
+            onChange={(e) =>
+              updateConfig({ replyScope: e.target.value as AiReplyScope })
+            }
+            className="w-full rounded-xl bg-[#0D0B18] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFD24A]/60"
+          >
+            <option value="all">All Players — New &amp; Existing (Default)</option>
+            <option value="new_only">New Players Only (Stop after Admin replies)</option>
+          </select>
+        </div>
+
+        {/* Language Mode */}
+        <div className="milon-glass rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-bold text-white">English Only</p>
+            <p className="text-xs text-[#A5A0BD]">
+              {config.englishOnly
+                ? 'Always reply strictly in English'
+                : 'Match each player language'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateConfig({ englishOnly: !config.englishOnly })}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              config.englishOnly
+                ? 'bg-[#FFD24A]/20 text-[#FFD24A] border border-[#FFD24A]/40'
+                : 'bg-white/10 text-[#B8B4CC] border border-white/15'
+            }`}
+          >
+            {config.englishOnly ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        {/* Max Replies per player round */}
+        <div className="milon-glass rounded-2xl p-4 space-y-2">
+          <label className="block text-sm font-bold text-white">
+            Max Replies per Chat Round
           </label>
           <select
             value={config.maxReplies}
@@ -300,6 +344,25 @@ export function AdminAiAgentTab() {
             <option value={3}>3 automatic replies (Recommended)</option>
             <option value={4}>4 automatic replies</option>
             <option value={5}>5 automatic replies</option>
+          </select>
+        </div>
+
+        {/* Pause after human Admin replies (only when All Players is active) */}
+        <div className="milon-glass rounded-2xl p-4 space-y-2">
+          <label className="block text-sm font-bold text-white">
+            Pause After Admin Replies
+          </label>
+          <select
+            value={config.adminPauseMinutes}
+            disabled={config.replyScope === 'new_only'}
+            onChange={(e) => updateConfig({ adminPauseMinutes: Number(e.target.value) })}
+            className="w-full rounded-xl bg-[#0D0B18] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFD24A]/60 disabled:opacity-50"
+          >
+            <option value={0}>No pause (Always answer)</option>
+            <option value={5}>5 minutes (Recommended)</option>
+            <option value={15}>15 minutes</option>
+            <option value={30}>30 minutes</option>
+            <option value={60}>60 minutes</option>
           </select>
         </div>
 
@@ -332,30 +395,30 @@ export function AdminAiAgentTab() {
               <Sparkles className="w-4 h-4 text-[#FFD24A]" />
               <span>General Instructions (AI ko kaisa jawab dena hai)</span>
             </h3>
-            <div className="space-y-3">
+              <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-[#C4C0D8] mb-1.5">
-                  Tone, Policies & Language Style
+                  Tone, Policies &amp; Language Style
                 </label>
                 <textarea
                   value={config.customInstructions}
                   onChange={(e) => updateConfig({ customInstructions: e.target.value })}
                   rows={4}
                   maxLength={3000}
-                  placeholder="Example: Always greet with Assalam-o-Alaikum. Reply in Roman Urdu if player uses Roman Urdu. Mention 24/7 support and never promise instant payouts without Admin review."
+                  placeholder="Example: Always reply strictly in clear, polite English. Never use any other language. Acknowledge deposits and cashouts and let the player know our live Admin team will handle processing."
                   className="w-full rounded-xl bg-[#0D0B18] border border-white/15 px-3.5 py-2.5 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60 resize-y"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#C4C0D8] mb-1.5">
-                  Final Handoff Message (Last automatic reply ke baad)
+                  Final Handoff Message (Sent on the last automatic reply)
                 </label>
                 <input
                   type="text"
                   value={config.handoffMessage}
                   onChange={(e) => updateConfig({ handoffMessage: e.target.value })}
                   maxLength={400}
-                  placeholder="A live human Admin support agent will reply to you shortly."
+                  placeholder="A live human Admin support agent will take over from here and reply shortly."
                   className="w-full rounded-xl bg-[#0D0B18] border border-white/15 px-3.5 py-2.5 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60"
                 />
               </div>
@@ -371,7 +434,7 @@ export function AdminAiAgentTab() {
                   <span>Message → Reply Training Rules ({config.rules.length}/30)</span>
                 </h3>
                 <p className="text-xs text-[#A5A0BD] mt-0.5">
-                  Use <strong className="text-[#FFD24A]">Instant Reply</strong> for under-1-second exact answers, or <strong className="text-[#C4C0D8]">AI Guidance</strong> to teach the AI what to say naturally.
+                  All saved rules apply to <strong className="text-white">{config.replyScope === 'all' ? 'all players (new & existing)' : 'new players only'}</strong>. Use <strong className="text-[#FFD24A]">Instant Reply</strong> for exact under-1s answers (write them in English if English Only is ON) or <strong className="text-[#C4C0D8]">AI Guidance</strong>.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
