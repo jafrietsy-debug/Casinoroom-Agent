@@ -30,6 +30,7 @@ export default defineConfig((): UserConfig => {
           'admin-pwa-512x512.png',
           'admin-pwa-maskable-512x512.png',
           'admin-manifest.webmanifest',
+          'milon-notif-badge.png',
           'assets/aistudio/messenger_c2fe8416.mp3',
         ],
         manifest: {

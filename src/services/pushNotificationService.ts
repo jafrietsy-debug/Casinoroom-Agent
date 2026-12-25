@@ -706,12 +706,13 @@ export function subscribeForegroundPushMessages(params: {
 
     const defaultIcon =
       params.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
+    const defaultBadge = '/milon-notif-badge.png';
     const title =
       data.title ||
       fallbackTitle ||
       (params.role === 'admin'
         ? 'MILON Gaming Hub Admin – You have received a new player message.'
-        : 'MILON Gaming Hub – You have received a new message from Admin.');
+        : 'MILON Gaming Hub');
     const rawBody =
       data.body || fallbackBody || 'You have a new Live Chat message.';
     const body = isMessagePreviewHidden(params.role)
@@ -729,7 +730,7 @@ export function subscribeForegroundPushMessages(params: {
     } = {
       body,
       icon: data.icon || defaultIcon,
-      badge: data.badge || defaultIcon,
+      badge: data.badge || defaultBadge,
       tag,
       renotify: true,
       requireInteraction: params.role === 'admin',

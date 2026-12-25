@@ -415,8 +415,7 @@ async function sendMulticastAndPrune(
   const nowTs = Date.now();
   const icon =
     payload.icon || (payload.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png');
-  const badge =
-    payload.badge || (payload.role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png');
+  const badge = payload.badge || '/milon-notif-badge.png';
   const httpsOrigin = resolveHttpsOrigin(payload.origin);
   const absoluteUrl = new URL(payload.url, httpsOrigin).href;
   const absoluteIcon = new URL(icon, httpsOrigin).href;
@@ -667,7 +666,7 @@ export async function handleNotifyAdmin(
       messageId,
       url: `/admin?playerId=${encodeURIComponent(playerId)}`,
       icon: '/admin-pwa-192x192.png',
-      badge: '/admin-pwa-192x192.png',
+      badge: '/milon-notif-badge.png',
       origin: requestOrigin,
     });
 
@@ -821,14 +820,14 @@ export async function handleNotifyPlayer(
 
     const preview = buildMessagePreview(msgData);
     const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
-      title: 'MILON Gaming Hub – You have received a new message from Admin.',
+      title: 'MILON Gaming Hub',
       body: preview,
       role: 'player',
       playerId,
       messageId,
       url: `/?openChat=1&playerId=${encodeURIComponent(playerId)}`,
       icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
+      badge: '/milon-notif-badge.png',
       origin: requestOrigin,
     });
 
@@ -933,7 +932,7 @@ export async function handleAdminTestPush(
       messageId: testId,
       url: '/admin',
       icon: '/admin-pwa-192x192.png',
-      badge: '/admin-pwa-192x192.png',
+      badge: '/milon-notif-badge.png',
       origin: requestOrigin,
     });
 

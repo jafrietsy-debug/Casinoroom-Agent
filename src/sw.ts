@@ -118,7 +118,7 @@ async function showMilonNotification(
   const defaultTitle =
     role === 'admin'
       ? 'MILON Gaming Hub Admin – You have received a new player message.'
-      : 'MILON Gaming Hub – You have received a new message from Admin.';
+      : 'MILON Gaming Hub';
   const title = data.title || fallbackNotification?.title || defaultTitle;
   const rawBody = data.body || fallbackNotification?.body || 'You have a new Live Chat message.';
   const body = prefs.hidePreview
@@ -134,8 +134,9 @@ async function showMilonNotification(
       ? `/admin${data.playerId ? `?playerId=${encodeURIComponent(data.playerId)}` : ''}`
       : `/?openChat=1${data.playerId ? `&playerId=${encodeURIComponent(data.playerId)}` : ''}`);
   const defaultIcon = role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
+  const defaultBadge = '/milon-notif-badge.png';
   const absoluteIcon = new URL(data.icon || defaultIcon, self.location.origin).href;
-  const absoluteBadge = new URL(data.badge || defaultIcon, self.location.origin).href;
+  const absoluteBadge = new URL(data.badge || defaultBadge, self.location.origin).href;
   const parsedTs = Number(data.timestamp);
   const timestamp = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
 
@@ -208,8 +209,9 @@ self.addEventListener('push', (event) => {
   const defaultTitle =
     role === 'admin'
       ? 'MILON Gaming Hub Admin – You have received a new player message.'
-      : 'MILON Gaming Hub – You have received a new message from Admin.';
+      : 'MILON Gaming Hub';
   const defaultIcon = role === 'admin' ? '/admin-pwa-192x192.png' : '/pwa-192x192.png';
+  const defaultBadge = '/milon-notif-badge.png';
   const title = data.title || parsed?.notification?.title || defaultTitle;
   const body = data.body || parsed?.notification?.body || 'You have a new Live Chat message.';
   const tag =
@@ -249,7 +251,7 @@ self.addEventListener('push', (event) => {
             title,
             body,
             icon: data.icon || defaultIcon,
-            badge: data.badge || defaultIcon,
+            badge: data.badge || defaultBadge,
             url: targetUrl,
             role,
             tag,
@@ -292,7 +294,7 @@ self.addEventListener('push', (event) => {
           title,
           body,
           icon: data.icon || defaultIcon,
-          badge: data.badge || defaultIcon,
+          badge: data.badge || defaultBadge,
           url: targetUrl,
           role,
           tag,
