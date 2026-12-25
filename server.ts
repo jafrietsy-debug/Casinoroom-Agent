@@ -15,6 +15,7 @@ import {
   handleListPlayerCashouts,
   handleRecordInstall,
 } from './api/_lib/hubServer.ts';
+import { handleAiAgentReply } from './api/_lib/aiAgentServer.ts';
 
 function injectAdminHeadLinks(html: string): string {
   return html
@@ -90,6 +91,11 @@ async function startServer() {
   app.get('/api/cashout/list', async (req, res) => {
     const playerId = typeof req.query.playerId === 'string' ? req.query.playerId : '';
     const { status, result } = await handleListPlayerCashouts(playerId);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/chat/ai-reply', async (req, res) => {
+    const { status, result } = await handleAiAgentReply(req.body, getRequestOrigin(req));
     res.status(status).json(result);
   });
 

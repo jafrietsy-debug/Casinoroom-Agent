@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Bot,
   Check,
   CheckCheck,
   Download,
@@ -181,11 +182,17 @@ export function MessageBubble({
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
       className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} gap-1 group/msg`}
     >
-      {message.platformContext && (
-        <span className="text-[11px] text-[#C4C0D8] px-1">
-          Platform: {message.platformContext}
-        </span>
-      )}
+      {message.platformContext &&
+        (message.platformContext === 'MILON AI Assistant' ? (
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FFD24A] px-1">
+            <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>AI Agent</span>
+          </span>
+        ) : (
+          <span className="text-[11px] text-[#C4C0D8] px-1">
+            Platform: {message.platformContext}
+          </span>
+        ))}
 
       <div
         className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed space-y-2 ${

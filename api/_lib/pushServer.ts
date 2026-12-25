@@ -688,6 +688,130 @@ export async function handleNotifyAdmin(
   }
 }
 
+export async function dispatchPlayerPushForServerMessage(
+  playerId: string,
+  messageId: string,
+  requestOrigin?: string,
+): Promise<{ status: number; result: PushDispatchResult }> {
+  if (!PLAYER_ID_REGEX.test(playerId) || !MESSAGE_ID_REGEX.test(messageId)) {
+    return {
+      status: 400,
+      result: {
+        ok: false,
+        sentCount: 0,
+        failedCount: 0,
+        removedInvalidCount: 0,
+        code: 'INVALID_PARAMS',
+        error: 'Valid playerId and messageId are required.',
+      },
+    };
+  }
+
+  try {
+    const { app, db } = getAdminServices();
+    const msgSnap = await db
+      .collection('conversations')
+      .doc(playerId)
+      .collection('messages')
+      .doc(messageId)
+      .get();
+
+    if (!msgSnap.exists) {
+      return {
+        status: 404,
+        result: {
+          ok: false,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'MESSAGE_NOT_FOUND',
+          error: 'Reply message not found.',
+        },
+      };
+    }
+
+    const msgData = msgSnap.data() || {};
+    if (msgData.sender !== 'admin' || msgData.playerId !== playerId) {
+      return {
+        status: 403,
+        result: {
+          ok: false,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'INVALID_SENDER',
+          error: 'Target message is not an admin reply.',
+        },
+      };
+    }
+
+    const subSnap = await db
+      .collection('push_subscriptions')
+      .where('role', '==', 'player')
+      .where('playerId', '==', playerId)
+      .where('enabled', '==', true)
+      .limit(25)
+      .get();
+
+    if (subSnap.empty) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          code: 'NO_DEVICES',
+        },
+      };
+    }
+
+    const receiptId = `player_${playerId}_${messageId}`;
+    const claimed = await claimReceiptLock(db, receiptId, 'player', playerId, messageId);
+    if (!claimed) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          sentCount: 0,
+          failedCount: 0,
+          removedInvalidCount: 0,
+          deduplicated: true,
+        },
+      };
+    }
+
+    const preview = buildMessagePreview(msgData);
+    const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
+      title: 'MILON Gaming Hub',
+      body: preview,
+      role: 'player',
+      playerId,
+      messageId,
+      url: `/?openChat=1&playerId=${encodeURIComponent(playerId)}`,
+      icon: '/pwa-192x192.png',
+      badge: '/milon-notif-badge.png',
+      origin: requestOrigin,
+    });
+
+    await db
+      .collection('push_receipts')
+      .doc(receiptId)
+      .update({ sentCount: dispatch.sentCount })
+      .catch(() => {});
+
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        ...dispatch,
+      },
+    };
+  } catch (err) {
+    return classifyServerError(err);
+  }
+}
+
 export async function handleNotifyPlayer(
   authHeader: string | undefined,
   body: unknown,
@@ -759,91 +883,7 @@ export async function handleNotifyPlayer(
       };
     }
 
-    const msgSnap = await db
-      .collection('conversations')
-      .doc(playerId)
-      .collection('messages')
-      .doc(messageId)
-      .get();
-
-    if (!msgSnap.exists) {
-      return {
-        status: 404,
-        result: {
-          ok: false,
-          sentCount: 0,
-          failedCount: 0,
-          removedInvalidCount: 0,
-          code: 'MESSAGE_NOT_FOUND',
-          error: 'Reply message not found.',
-        },
-      };
-    }
-
-    const msgData = msgSnap.data() || {};
-    if (msgData.sender !== 'admin' || msgData.playerId !== playerId) {
-      return {
-        status: 403,
-        result: {
-          ok: false,
-          sentCount: 0,
-          failedCount: 0,
-          removedInvalidCount: 0,
-          code: 'INVALID_SENDER',
-          error: 'Target message is not an admin reply.',
-        },
-      };
-    }
-
-    const receiptId = `player_${playerId}_${messageId}`;
-    const claimed = await claimReceiptLock(db, receiptId, 'player', playerId, messageId);
-    if (!claimed) {
-      return {
-        status: 200,
-        result: {
-          ok: true,
-          sentCount: 0,
-          failedCount: 0,
-          removedInvalidCount: 0,
-          deduplicated: true,
-        },
-      };
-    }
-
-    const subSnap = await db
-      .collection('push_subscriptions')
-      .where('role', '==', 'player')
-      .where('playerId', '==', playerId)
-      .where('enabled', '==', true)
-      .limit(25)
-      .get();
-
-    const preview = buildMessagePreview(msgData);
-    const dispatch = await sendMulticastAndPrune(app, db, subSnap.docs, {
-      title: 'MILON Gaming Hub',
-      body: preview,
-      role: 'player',
-      playerId,
-      messageId,
-      url: `/?openChat=1&playerId=${encodeURIComponent(playerId)}`,
-      icon: '/pwa-192x192.png',
-      badge: '/milon-notif-badge.png',
-      origin: requestOrigin,
-    });
-
-    await db
-      .collection('push_receipts')
-      .doc(receiptId)
-      .update({ sentCount: dispatch.sentCount })
-      .catch(() => {});
-
-    return {
-      status: 200,
-      result: {
-        ok: true,
-        ...dispatch,
-      },
-    };
+    return await dispatchPlayerPushForServerMessage(playerId, messageId, requestOrigin);
   } catch (err) {
     return classifyServerError(err);
   }

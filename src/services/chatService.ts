@@ -434,9 +434,26 @@ export async function sendPlayerMessage(
 
     await batch.commit();
     void triggerAdminPushForPlayerMessage(playerId, msgId);
+    void triggerAiReplyForPlayerMessage(playerId, msgId);
     return msgId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `conversations/${playerId}/messages/${msgId}`);
+  }
+}
+
+async function triggerAiReplyForPlayerMessage(
+  playerId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    await fetch('/api/chat/ai-reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({ playerId, messageId }),
+    });
+  } catch {
+    // Non-blocking background AI reply trigger
   }
 }
 
