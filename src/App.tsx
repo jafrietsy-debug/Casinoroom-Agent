@@ -33,6 +33,7 @@ import {
   disablePushNotifications,
   enablePushNotifications,
   getBrowserPermissionState,
+  getLocalPushPreference,
   markPushPermissionRevokedInFirestore,
   subscribeForegroundPushMessages,
   syncPushTokenIfGranted,
@@ -194,6 +195,99 @@ export default function App() {
   useEffect(() => {
     if (!isPlayerView) return;
     let active = true;
+    let promptAttempted = false;
+    let promptInFlight = false;
+    let removeGestureFallback: (() => void) | null = null;
+    let permissionStatusRef: PermissionStatus | null = null;
+
+    const AUTO_PROMPT_SESSION_KEY = 'milon_player_auto_push_prompted_v1';
+
+    const hasSessionPrompted = () => {
+      try {
+        return window.sessionStorage.getItem(AUTO_PROMPT_SESSION_KEY) === '1';
+      } catch {
+        return false;
+      }
+    };
+
+    const markSessionPrompted = () => {
+      try {
+        window.sessionStorage.setItem(AUTO_PROMPT_SESSION_KEY, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    const cleanupGestureFallback = () => {
+      if (removeGestureFallback) {
+        removeGestureFallback();
+        removeGestureFallback = null;
+      }
+    };
+
+    const attemptAutoEnable = async (fromUserGesture: boolean) => {
+      if (!active || promptInFlight) return;
+      if (getLocalPushPreference('player') === 'disabled') return;
+      if (getBrowserPermissionState() !== 'default') {
+        cleanupGestureFallback();
+        return;
+      }
+
+      promptInFlight = true;
+      const startedAt = Date.now();
+      try {
+        const directPermission = await Notification.requestPermission();
+        if (!active) return;
+
+        setPlayerPushPermission(directPermission);
+        const effectivePlayerId = playerId || getOrCreatePlayerId();
+
+        if (directPermission === 'granted') {
+          markSessionPrompted();
+          cleanupGestureFallback();
+          const res = await enablePushNotifications({
+            role: 'player',
+            playerId: effectivePlayerId,
+          });
+          if (!active) return;
+          setPlayerPushPermission(res.permission);
+          if (res.ok) {
+            setPlayerPushEnabled(true);
+            setPlayerPushFeedback(null);
+          }
+        } else if (directPermission === 'denied') {
+          setPlayerPushEnabled(false);
+          void markPushPermissionRevokedInFirestore({
+            role: 'player',
+            playerId: effectivePlayerId,
+          });
+          markSessionPrompted();
+          cleanupGestureFallback();
+        } else {
+          const elapsed = Date.now() - startedAt;
+          // If the browser immediately suppressed an automatic prompt without a gesture,
+          // retry once on the player's first tap/click anywhere on the page.
+          if (!fromUserGesture && elapsed < 350 && !removeGestureFallback) {
+            const onFirstGesture = () => {
+              cleanupGestureFallback();
+              void attemptAutoEnable(true);
+            };
+            window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+            window.addEventListener('click', onFirstGesture, { once: true, passive: true });
+            removeGestureFallback = () => {
+              window.removeEventListener('pointerdown', onFirstGesture);
+              window.removeEventListener('click', onFirstGesture);
+            };
+          } else {
+            // User genuinely dismissed the native prompt for this session
+            markSessionPrompted();
+            cleanupGestureFallback();
+          }
+        }
+      } finally {
+        promptInFlight = false;
+      }
+    };
 
     const refreshPushState = async () => {
       const cap = await checkPushCapability();
@@ -203,14 +297,32 @@ export default function App() {
       setPlayerPushPermission(cap.permission);
       setPlayerHasVapidKey(cap.hasVapidKey);
 
-      if (playerId && cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
-        const synced = await syncPushTokenIfGranted({ role: 'player', playerId });
+      if (cap.supported && cap.hasVapidKey && cap.permission === 'granted') {
+        cleanupGestureFallback();
+        const effectivePlayerId = playerId || getOrCreatePlayerId();
+        const synced = await syncPushTokenIfGranted({
+          role: 'player',
+          playerId: effectivePlayerId,
+        });
         if (active) setPlayerPushEnabled(synced.enabled);
       } else {
         if (playerId && cap.permission === 'denied') {
           void markPushPermissionRevokedInFirestore({ role: 'player', playerId });
         }
         if (active) setPlayerPushEnabled(false);
+
+        if (
+          cap.supported &&
+          !cap.requiresIosHomeScreen &&
+          cap.hasVapidKey &&
+          cap.permission === 'default' &&
+          getLocalPushPreference('player') !== 'disabled' &&
+          !promptAttempted &&
+          !hasSessionPrompted()
+        ) {
+          promptAttempted = true;
+          void attemptAutoEnable(false);
+        }
       }
     };
 
@@ -222,6 +334,24 @@ export default function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+
+    // Watch browser notification permission changes (e.g., Allow clicked from address bar)
+    const onPermissionChange = () => {
+      if (!active) return;
+      void refreshPushState();
+    };
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          if (!active) return;
+          permissionStatusRef = status;
+          status.addEventListener('change', onPermissionChange);
+        })
+        .catch(() => {
+          // Ignore browsers without permissions query support for notifications
+        });
+    }
 
     const unsubForeground = subscribeForegroundPushMessages({
       role: 'player',
@@ -236,7 +366,9 @@ export default function App() {
 
     return () => {
       active = false;
+      cleanupGestureFallback();
       document.removeEventListener('visibilitychange', onVisibility);
+      permissionStatusRef?.removeEventListener('change', onPermissionChange);
       unsubForeground();
     };
   }, [isPlayerView, playerId]);
