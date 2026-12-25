@@ -28,6 +28,8 @@ const DEFAULT_CONFIG: AiTrainingConfig = {
   replyScope: 'all',
   adminPauseMinutes: 5,
   englishOnly: true,
+  ruleFallbackEnabled: true,
+  ruleFallbackDelaySeconds: 6,
   maxReplies: 3,
   model: 'gemini-3.5-flash-lite',
   customInstructions:
@@ -383,6 +385,46 @@ export function AdminAiAgentTab() {
               Smart (~10 sec) — Gemini Helium
             </option>
           </select>
+        </div>
+      </div>
+
+      {/* Delayed Rule Fallback Bar */}
+      <div className="milon-glass rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#FFD24A]/20">
+        <div className="space-y-0.5">
+          <p className="text-sm font-bold text-white">
+            Rule Auto-Fallback (Even After First {config.maxReplies} Replies)
+          </p>
+          <p className="text-xs text-[#A5A0BD]">
+            If any player (new or existing) sends a message matching one of your saved rules and Admin does not reply within the wait time, the AI sends that rule reply automatically.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <select
+            value={config.ruleFallbackDelaySeconds}
+            disabled={!config.ruleFallbackEnabled}
+            onChange={(e) =>
+              updateConfig({ ruleFallbackDelaySeconds: Number(e.target.value) })
+            }
+            className="rounded-xl bg-[#0D0B18] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFD24A]/60 disabled:opacity-50"
+          >
+            <option value={5}>Wait 5 sec</option>
+            <option value={6}>Wait 6 sec (Default)</option>
+            <option value={7}>Wait 7 sec</option>
+            <option value={10}>Wait 10 sec</option>
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              updateConfig({ ruleFallbackEnabled: !config.ruleFallbackEnabled })
+            }
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              config.ruleFallbackEnabled
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                : 'bg-white/10 text-[#B8B4CC] border border-white/15'
+            }`}
+          >
+            {config.ruleFallbackEnabled ? 'ON' : 'OFF'}
+          </button>
         </div>
       </div>
 

@@ -18,6 +18,8 @@ export interface AiTrainingConfig {
   replyScope: AiReplyScope;
   adminPauseMinutes: number;
   englishOnly: boolean;
+  ruleFallbackEnabled: boolean;
+  ruleFallbackDelaySeconds: number;
   maxReplies: number;
   model: AiModelOption;
   customInstructions: string;

@@ -21,6 +21,7 @@ const HUB_CACHE_TTL_MS = 60_000;
 const MAX_RULES = 30;
 const DEFAULT_ADMIN_PAUSE_MINUTES = 5;
 const ROUND_RESET_MS = 30 * 60 * 1000;
+const DEFAULT_RULE_FALLBACK_DELAY_SECONDS = 6;
 
 export type AiModelOption = typeof DEFAULT_FAST_MODEL | typeof SMART_MODEL;
 export type AiRuleMode = 'instant' | 'ai';
@@ -40,6 +41,8 @@ export interface AiTrainingConfig {
   replyScope: AiReplyScope;
   adminPauseMinutes: number;
   englishOnly: boolean;
+  ruleFallbackEnabled: boolean;
+  ruleFallbackDelaySeconds: number;
   maxReplies: number;
   model: AiModelOption;
   customInstructions: string;
@@ -54,6 +57,8 @@ export const DEFAULT_AI_TRAINING_CONFIG: AiTrainingConfig = {
   replyScope: 'all',
   adminPauseMinutes: DEFAULT_ADMIN_PAUSE_MINUTES,
   englishOnly: true,
+  ruleFallbackEnabled: true,
+  ruleFallbackDelaySeconds: DEFAULT_RULE_FALLBACK_DELAY_SECONDS,
   maxReplies: MAX_AI_REPLIES,
   model: DEFAULT_FAST_MODEL,
   customInstructions:
@@ -172,12 +177,19 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
     ? Math.min(120, Math.max(0, Math.round(rawPause)))
     : DEFAULT_ADMIN_PAUSE_MINUTES;
   const englishOnly = obj.englishOnly !== false;
+  const ruleFallbackEnabled = obj.ruleFallbackEnabled !== false;
+  const rawFallbackDelay = Number(obj.ruleFallbackDelaySeconds);
+  const ruleFallbackDelaySeconds = Number.isFinite(rawFallbackDelay)
+    ? Math.min(30, Math.max(3, Math.round(rawFallbackDelay)))
+    : DEFAULT_RULE_FALLBACK_DELAY_SECONDS;
 
   return {
     enabled: obj.enabled !== false,
     replyScope,
     adminPauseMinutes,
     englishOnly,
+    ruleFallbackEnabled,
+    ruleFallbackDelaySeconds,
     maxReplies,
     model,
     customInstructions,
@@ -284,6 +296,7 @@ async function rollbackClaimedSlot(
   db: Firestore,
   playerId: string,
   messageId: string,
+  decrementCount = true,
 ): Promise<void> {
   const stateRef = db.collection('ai_agent_state').doc(playerId);
   await db
@@ -295,16 +308,15 @@ async function rollbackClaimedSlot(
       if (!handled.includes(messageId)) return;
       const nextHandled = handled.filter((id) => id !== messageId);
       const currentCount = typeof data.replyCount === 'number' ? data.replyCount : 0;
-      tx.set(
-        stateRef,
-        {
-          playerId,
-          replyCount: Math.max(0, currentCount - 1),
-          handledMessageIds: nextHandled,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
+      const patch: Record<string, unknown> = {
+        playerId,
+        handledMessageIds: nextHandled,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (decrementCount) {
+        patch.replyCount = Math.max(0, currentCount - 1);
+      }
+      tx.set(stateRef, patch, { merge: true });
     })
     .catch(() => {});
 }
@@ -393,9 +405,10 @@ function buildSystemInstruction(
   replyNumber: number,
   groundingContext: string,
   priorityAiRule: AiTrainingRule | null,
+  isRuleFallback = false,
 ): string {
   const maxReplies = config.maxReplies;
-  const isFinalReply = replyNumber >= maxReplies;
+  const isFinalReply = !isRuleFallback && replyNumber >= maxReplies;
 
   const languageRule = config.englishOnly
     ? 'LANGUAGE RULE (STRICT): ALWAYS reply in clear, natural ENGLISH ONLY. NEVER reply in Urdu, Roman Urdu, Hindi, or any other language — even if the player writes in another language or any training note uses another language. Always translate your reply into English.'
@@ -436,7 +449,11 @@ function buildSystemInstruction(
     parts.push(`Verified MILON Gaming Hub facts:\n${groundingContext}`);
   }
 
-  if (isFinalReply) {
+  if (isRuleFallback) {
+    parts.push(
+      'This is a quick rule-based helpful reply because our live Admin did not respond within a few seconds. Answer directly using the matched rule above without repeating a handoff message.',
+    );
+  } else if (isFinalReply) {
     const handoffHint =
       config.handoffMessage.trim() ||
       'A live human Admin support agent will take over from here and reply shortly.';
@@ -472,6 +489,10 @@ function classifyGeminiError(err: unknown): { status: number; code: string; erro
   return { status: 502, code: 'AI_UPSTREAM_ERROR', error: sanitized || 'AI reply request failed.' };
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function generateReplyFromConfig(
   ai: GoogleGenAI,
   config: AiTrainingConfig,
@@ -479,6 +500,7 @@ async function generateReplyFromConfig(
   latestPlayerText: string,
   transcript: string,
   groundingContext: string,
+  isRuleFallback = false,
 ): Promise<{
   replyText: string;
   replyMode: 'instant' | 'ai';
@@ -488,7 +510,7 @@ async function generateReplyFromConfig(
   const instantRule = matchKeywordRule(latestPlayerText, config.rules, 'instant');
   if (instantRule) {
     let text = instantRule.replyGuidance.trim();
-    if (replyNumber >= config.maxReplies && config.handoffMessage.trim()) {
+    if (!isRuleFallback && replyNumber >= config.maxReplies && config.handoffMessage.trim()) {
       const handoff = config.handoffMessage.trim();
       if (!text.toLowerCase().includes(handoff.toLowerCase().slice(0, 20))) {
         text = `${text}\n\n${handoff}`;
@@ -508,6 +530,7 @@ async function generateReplyFromConfig(
     replyNumber,
     groundingContext,
     priorityAiRule,
+    isRuleFallback,
   );
 
   const promptInput = transcript
@@ -642,41 +665,38 @@ export async function handleAiAgentReply(
       }
     }
 
-    const nowMs = Date.now();
-    if (config.replyScope === 'new_only' && lastHumanAdminMs !== null) {
-      void markHandedOff(db, playerId);
-      return {
-        status: 200,
-        result: {
-          ok: true,
-          skipped: true,
-          reason: 'HUMAN_ADMIN_ACTIVE',
-        },
-      };
-    }
-
-    const pauseWindowMs = config.adminPauseMinutes * 60 * 1000;
-    if (
-      config.replyScope === 'all' &&
-      pauseWindowMs > 0 &&
-      lastHumanAdminMs !== null &&
-      nowMs - lastHumanAdminMs < pauseWindowMs
-    ) {
-      return {
-        status: 200,
-        result: {
-          ok: true,
-          skipped: true,
-          reason: 'HUMAN_ADMIN_ACTIVE',
-        },
-      };
-    }
-
     const latestPlayerText =
       typeof msgData.text === 'string' ? msgData.text.trim() : '';
 
-    // Check upfront if an instant rule matches (works even without Gemini latency!)
+    // Check if the player's message matches any enabled training rule (instant or AI guidance)
+    const matchedAnyRule = matchKeywordRule(latestPlayerText, config.rules);
     const instantCandidate = matchKeywordRule(latestPlayerText, config.rules, 'instant');
+    const canUseRuleFallback = config.ruleFallbackEnabled && Boolean(matchedAnyRule);
+
+    const nowMs = Date.now();
+    const pauseWindowMs = config.adminPauseMinutes * 60 * 1000;
+    const blockedByNewOnlyScope = config.replyScope === 'new_only' && lastHumanAdminMs !== null;
+    const blockedByAdminPause =
+      config.replyScope === 'all' &&
+      pauseWindowMs > 0 &&
+      lastHumanAdminMs !== null &&
+      nowMs - lastHumanAdminMs < pauseWindowMs;
+
+    // If paused/handed off and NO rule fallback applies, skip immediately
+    if ((blockedByNewOnlyScope || blockedByAdminPause) && !canUseRuleFallback) {
+      if (blockedByNewOnlyScope) {
+        void markHandedOff(db, playerId);
+      }
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          skipped: true,
+          reason: 'HUMAN_ADMIN_ACTIVE',
+        },
+      };
+    }
+
     const ai = getGeminiClient();
     if (!instantCandidate && !ai) {
       return {
@@ -692,15 +712,12 @@ export async function handleAiAgentReply(
     const stateRef = db.collection('ai_agent_state').doc(playerId);
     const claim = await db.runTransaction<{
       claimed: boolean;
+      isFallback?: boolean;
       reason?: string;
       replyNumber?: number;
     }>(async (tx) => {
       const snap = await tx.get(stateRef);
       const data = (snap.exists ? snap.data() || {} : {}) as AiAgentStateDoc;
-
-      if (config.replyScope === 'new_only' && data.handedOff === true) {
-        return { claimed: false, reason: 'HUMAN_ADMIN_ACTIVE' };
-      }
 
       const handled = Array.isArray(data.handledMessageIds) ? data.handledMessageIds : [];
       if (handled.includes(messageId)) {
@@ -723,19 +740,46 @@ export async function handleAiAgentReply(
         : typeof data.replyCount === 'number'
           ? data.replyCount
           : 0;
-      if (count >= config.maxReplies) {
-        return { claimed: false, reason: 'LIMIT_REACHED' };
+
+      const normalAllowed =
+        !blockedByNewOnlyScope &&
+        !blockedByAdminPause &&
+        !(config.replyScope === 'new_only' && data.handedOff === true) &&
+        count < config.maxReplies;
+
+      if (!normalAllowed) {
+        if (!canUseRuleFallback) {
+          return {
+            claimed: false,
+            reason:
+              blockedByNewOnlyScope ||
+              blockedByAdminPause ||
+              (config.replyScope === 'new_only' && data.handedOff === true)
+                ? 'HUMAN_ADMIN_ACTIVE'
+                : 'LIMIT_REACHED',
+          };
+        }
+
+        // Claim this messageId for delayed rule fallback without incrementing the normal 3-reply cap
+        tx.set(
+          stateRef,
+          {
+            playerId,
+            handledMessageIds: [...handled, messageId].slice(-20),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        return { claimed: true, isFallback: true, replyNumber: count };
       }
 
       const nextCount = count + 1;
-      const nextHandled = [...handled, messageId].slice(-15);
-
       tx.set(
         stateRef,
         {
           playerId,
           replyCount: nextCount,
-          handledMessageIds: nextHandled,
+          handledMessageIds: [...handled, messageId].slice(-20),
           handedOff: false,
           lastReplyAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -743,10 +787,10 @@ export async function handleAiAgentReply(
         { merge: true },
       );
 
-      return { claimed: true, replyNumber: nextCount };
+      return { claimed: true, isFallback: false, replyNumber: nextCount };
     });
 
-    if (!claim.claimed || !claim.replyNumber) {
+    if (!claim.claimed) {
       return {
         status: 200,
         result: {
@@ -757,7 +801,43 @@ export async function handleAiAgentReply(
       };
     }
 
-    const replyNumber = claim.replyNumber;
+    const isRuleFallback = Boolean(claim.isFallback);
+    const replyNumber = claim.replyNumber || 1;
+
+    // Delayed Rule Fallback: wait 5-7 seconds (configurable) to give live Admin first chance to reply
+    if (isRuleFallback) {
+      const waitMs = config.ruleFallbackDelaySeconds * 1000;
+      await sleepMs(waitMs);
+
+      const postWaitSnap = await convRef
+        .collection('messages')
+        .orderBy('createdAt', 'desc')
+        .limit(8)
+        .get()
+        .catch(() => null);
+
+      const anchorMs = createdMs ?? startedAt;
+      const alreadyRepliedAfterPlayerMsg = Boolean(
+        postWaitSnap?.docs.some((doc) => {
+          const d = doc.data();
+          if (d.sender !== 'admin') return false;
+          const ms = messageTimestampToMs(d.createdAt);
+          return ms !== null && ms >= anchorMs;
+        }),
+      );
+
+      if (alreadyRepliedAfterPlayerMsg) {
+        return {
+          status: 200,
+          result: {
+            ok: true,
+            skipped: true,
+            reason: 'ADMIN_REPLIED_IN_TIME',
+          },
+        };
+      }
+    }
+
     const transcript = buildConversationTranscript(historySnap.docs.slice(0, 10));
 
     let generated: {
@@ -774,9 +854,10 @@ export async function handleAiAgentReply(
         latestPlayerText,
         transcript,
         groundingContext,
+        isRuleFallback,
       );
       if (!generated.replyText) {
-        await rollbackClaimedSlot(db, playerId, messageId);
+        await rollbackClaimedSlot(db, playerId, messageId, !isRuleFallback);
         return {
           status: 502,
           result: {
@@ -787,7 +868,7 @@ export async function handleAiAgentReply(
         };
       }
     } catch (err) {
-      await rollbackClaimedSlot(db, playerId, messageId);
+      await rollbackClaimedSlot(db, playerId, messageId, !isRuleFallback);
       const classified = classifyGeminiError(err);
       return {
         status: classified.status,
@@ -799,25 +880,31 @@ export async function handleAiAgentReply(
       };
     }
 
-    // Re-check for human Admin takeover only if we waited on the LLM and Admin pause is enabled
-    if (generated.replyMode === 'ai' && (config.replyScope === 'new_only' || pauseWindowMs > 0)) {
+    // Re-check right before writing in case a human Admin replied while Gemini was thinking
+    if (generated.replyMode === 'ai' && (isRuleFallback || config.replyScope === 'new_only' || pauseWindowMs > 0)) {
       const checkSnap = await convRef
         .collection('messages')
         .orderBy('createdAt', 'desc')
         .limit(6)
         .get()
         .catch(() => null);
+      const anchorMs = createdMs ?? startedAt;
       const adminTookOver = Boolean(
         checkSnap?.docs.some((doc) => {
           const d = doc.data();
-          if (d.sender !== 'admin' || d.platformContext === AI_AGENT_CONTEXT) return false;
+          if (d.sender !== 'admin') return false;
+          if (isRuleFallback) {
+            const ms = messageTimestampToMs(d.createdAt);
+            return ms !== null && ms >= anchorMs;
+          }
+          if (d.platformContext === AI_AGENT_CONTEXT) return false;
           if (config.replyScope === 'new_only') return true;
           const ms = messageTimestampToMs(d.createdAt);
           return ms !== null && Date.now() - ms < pauseWindowMs;
         }),
       );
       if (adminTookOver) {
-        if (config.replyScope === 'new_only') {
+        if (!isRuleFallback && config.replyScope === 'new_only') {
           await markHandedOff(db, playerId);
         }
         return {
@@ -825,7 +912,7 @@ export async function handleAiAgentReply(
           result: {
             ok: true,
             skipped: true,
-            reason: 'HUMAN_ADMIN_ACTIVE',
+            reason: isRuleFallback ? 'ADMIN_REPLIED_IN_TIME' : 'HUMAN_ADMIN_ACTIVE',
           },
         };
       }
@@ -876,6 +963,7 @@ export async function handleAiAgentReply(
         messageId: aiMsgId,
         replyMode: generated.replyMode,
         matchedRuleTitle: generated.matchedRuleTitle,
+        reason: isRuleFallback ? 'RULE_FALLBACK_AFTER_WAIT' : undefined,
         latencyMs: Date.now() - startedAt,
       },
     };
@@ -976,6 +1064,8 @@ export async function handleSaveAiTrainingConfig(
         replyScope: clean.replyScope,
         adminPauseMinutes: clean.adminPauseMinutes,
         englishOnly: clean.englishOnly,
+        ruleFallbackEnabled: clean.ruleFallbackEnabled,
+        ruleFallbackDelaySeconds: clean.ruleFallbackDelaySeconds,
         maxReplies: clean.maxReplies,
         model: clean.model,
         customInstructions: clean.customInstructions,
