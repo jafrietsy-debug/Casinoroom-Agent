@@ -20,8 +20,16 @@ cleanupOutdatedCaches();
 const manifestEntries = self.__WB_MANIFEST || [];
 precacheAndRoute(manifestEntries);
 
-// Never cache API endpoints
-registerRoute(({ url }) => url.pathname.startsWith('/api/'), new NetworkOnly());
+// Never cache API endpoints or Vite dev module URLs
+registerRoute(
+  ({ url }) =>
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/@vite/') ||
+    url.pathname.startsWith('/@fs/') ||
+    url.pathname.startsWith('/src/'),
+  new NetworkOnly(),
+);
 
 // Cache Google Fonts cleanly
 registerRoute(

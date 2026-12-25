@@ -15,7 +15,12 @@ import {
   handleListPlayerCashouts,
   handleRecordInstall,
 } from './api/_lib/hubServer.ts';
-import { handleAiAgentReply } from './api/_lib/aiAgentServer.ts';
+import {
+  handleAiAgentReply,
+  handleGetAiTrainingConfig,
+  handleSaveAiTrainingConfig,
+  handleTestAiTrainingReply,
+} from './api/_lib/aiAgentServer.ts';
 
 function injectAdminHeadLinks(html: string): string {
   return html
@@ -96,6 +101,33 @@ async function startServer() {
 
   app.post('/api/chat/ai-reply', async (req, res) => {
     const { status, result } = await handleAiAgentReply(req.body, getRequestOrigin(req));
+    res.status(status).json(result);
+  });
+
+  app.get('/api/chat/ai-training', async (req, res) => {
+    const { status, result } = await handleGetAiTrainingConfig(req.headers.authorization);
+    res.status(status).json(result);
+  });
+
+  app.put('/api/chat/ai-training', async (req, res) => {
+    const { status, result } = await handleSaveAiTrainingConfig(req.headers.authorization, req.body);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/chat/ai-training', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    if (body.action === 'test') {
+      const { status, result } = await handleTestAiTrainingReply(
+        req.headers.authorization,
+        body,
+      );
+      res.status(status).json(result);
+      return;
+    }
+    const { status, result } = await handleSaveAiTrainingConfig(req.headers.authorization, body);
     res.status(status).json(result);
   });
 

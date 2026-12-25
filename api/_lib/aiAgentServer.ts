@@ -1,14 +1,58 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
+import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
-import { dispatchPlayerPushForServerMessage, getAdminServices } from './pushServer.js';
+import {
+  dispatchPlayerPushForServerMessage,
+  getAdminServices,
+  isAuthorizedChatAdmin,
+} from './pushServer.js';
 
 export const AI_AGENT_CONTEXT = 'MILON AI Assistant';
 export const MAX_AI_REPLIES = 3;
-const AI_MODEL = 'gemini-helium';
+const DEFAULT_FAST_MODEL = 'gemini-3.5-flash-lite';
+const SMART_MODEL = 'gemini-helium';
 const FRESH_MESSAGE_WINDOW_MS = 5 * 60 * 1000;
 const PLAYER_ID_REGEX = /^milon_[a-zA-Z0-9]{18,48}$/;
 const MESSAGE_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const CONFIG_DOC_PATH = ['ai_agent_config', 'default'] as const;
+const TRAINING_CACHE_TTL_MS = 30_000;
+const HUB_CACHE_TTL_MS = 60_000;
+const MAX_RULES = 30;
+
+export type AiModelOption = typeof DEFAULT_FAST_MODEL | typeof SMART_MODEL;
+export type AiRuleMode = 'instant' | 'ai';
+
+export interface AiTrainingRule {
+  id: string;
+  enabled: boolean;
+  title: string;
+  triggerKeywords: string;
+  replyGuidance: string;
+  mode: AiRuleMode;
+}
+
+export interface AiTrainingConfig {
+  enabled: boolean;
+  maxReplies: number;
+  model: AiModelOption;
+  customInstructions: string;
+  handoffMessage: string;
+  rules: AiTrainingRule[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_AI_TRAINING_CONFIG: AiTrainingConfig = {
+  enabled: true,
+  maxReplies: MAX_AI_REPLIES,
+  model: DEFAULT_FAST_MODEL,
+  customInstructions:
+    'Be warm, polite, and concise. Match the player language (Roman Urdu, English, Urdu, etc.). For account creation, deposits, bonuses, or cashouts, acknowledge clearly and let them know our live Admin team will handle processing.',
+  handoffMessage:
+    'A live human Admin support agent will take over from here and reply to you shortly.',
+  rules: [],
+};
 
 export interface AiReplyResult {
   ok: boolean;
@@ -17,6 +61,9 @@ export interface AiReplyResult {
   reason?: string;
   replyNumber?: number;
   messageId?: string;
+  replyMode?: 'instant' | 'ai';
+  matchedRuleTitle?: string;
+  latencyMs?: number;
   code?: string;
   error?: string;
 }
@@ -30,6 +77,8 @@ interface AiAgentStateDoc {
 
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAiKey: string | null = null;
+let cachedTrainingConfig: { value: AiTrainingConfig; expiresAt: number } | null = null;
+let cachedHubContext: { value: string; expiresAt: number } | null = null;
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -54,19 +103,145 @@ function messageTimestampToMs(raw: unknown): number | null {
   return null;
 }
 
-async function hasHumanAdminReplied(db: Firestore, playerId: string): Promise<boolean> {
-  const recentSnap = await db
-    .collection('conversations')
-    .doc(playerId)
-    .collection('messages')
-    .orderBy('createdAt', 'desc')
-    .limit(30)
-    .get();
+function sanitizeTrainingRule(raw: unknown, index: number): AiTrainingRule | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 80) : '';
+  const triggerKeywords =
+    typeof obj.triggerKeywords === 'string' ? obj.triggerKeywords.trim().slice(0, 300) : '';
+  const replyGuidance =
+    typeof obj.replyGuidance === 'string' ? obj.replyGuidance.trim().slice(0, 1000) : '';
 
-  return recentSnap.docs.some((doc) => {
-    const data = doc.data();
-    return data.sender === 'admin' && data.platformContext !== AI_AGENT_CONTEXT;
-  });
+  if (!triggerKeywords && !replyGuidance) return null;
+
+  const rawId = typeof obj.id === 'string' ? obj.id.trim().replace(/[^a-zA-Z0-9_-]/g, '') : '';
+  const id = rawId.slice(0, 48) || `rule_${index + 1}_${crypto.randomBytes(3).toString('hex')}`;
+  const mode: AiRuleMode = obj.mode === 'instant' ? 'instant' : 'ai';
+
+  return {
+    id,
+    enabled: obj.enabled !== false,
+    title: title || `Rule ${index + 1}`,
+    triggerKeywords,
+    replyGuidance,
+    mode,
+  };
+}
+
+export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawMax = Number(obj.maxReplies);
+  const maxReplies = Number.isFinite(rawMax)
+    ? Math.min(5, Math.max(1, Math.round(rawMax)))
+    : MAX_AI_REPLIES;
+
+  const model: AiModelOption =
+    obj.model === SMART_MODEL ? SMART_MODEL : DEFAULT_FAST_MODEL;
+
+  const customInstructions =
+    typeof obj.customInstructions === 'string'
+      ? obj.customInstructions.trim().slice(0, 3000)
+      : DEFAULT_AI_TRAINING_CONFIG.customInstructions;
+
+  const handoffMessage =
+    typeof obj.handoffMessage === 'string'
+      ? obj.handoffMessage.trim().slice(0, 400)
+      : DEFAULT_AI_TRAINING_CONFIG.handoffMessage;
+
+  const rawRules = Array.isArray(obj.rules) ? obj.rules : [];
+  const rules: AiTrainingRule[] = [];
+  for (let i = 0; i < rawRules.length && rules.length < MAX_RULES; i += 1) {
+    const clean = sanitizeTrainingRule(rawRules[i], i);
+    if (clean) rules.push(clean);
+  }
+
+  return {
+    enabled: obj.enabled !== false,
+    maxReplies,
+    model,
+    customInstructions,
+    handoffMessage,
+    rules,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+    updatedBy: typeof obj.updatedBy === 'string' ? obj.updatedBy : undefined,
+  };
+}
+
+async function loadAiTrainingConfig(db: Firestore): Promise<AiTrainingConfig> {
+  const now = Date.now();
+  if (cachedTrainingConfig && cachedTrainingConfig.expiresAt > now) {
+    return cachedTrainingConfig.value;
+  }
+
+  try {
+    const snap = await db.collection(CONFIG_DOC_PATH[0]).doc(CONFIG_DOC_PATH[1]).get();
+    if (!snap.exists) {
+      cachedTrainingConfig = {
+        value: DEFAULT_AI_TRAINING_CONFIG,
+        expiresAt: now + TRAINING_CACHE_TTL_MS,
+      };
+      return DEFAULT_AI_TRAINING_CONFIG;
+    }
+
+    const data = snap.data() || {};
+    const updatedAtIso =
+      data.updatedAt instanceof Timestamp
+        ? data.updatedAt.toDate().toISOString()
+        : typeof data.updatedAt === 'string'
+          ? data.updatedAt
+          : undefined;
+
+    const clean = sanitizeTrainingConfig({
+      ...data,
+      updatedAt: updatedAtIso,
+    });
+    cachedTrainingConfig = {
+      value: clean,
+      expiresAt: now + TRAINING_CACHE_TTL_MS,
+    };
+    return clean;
+  } catch {
+    return DEFAULT_AI_TRAINING_CONFIG;
+  }
+}
+
+function normalizeMatchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchKeywordRule(
+  messageText: string,
+  rules: AiTrainingRule[],
+  modeFilter?: AiRuleMode,
+): AiTrainingRule | null {
+  const normalizedMsg = normalizeMatchText(messageText);
+  if (!normalizedMsg) return null;
+  const paddedMsg = ` ${normalizedMsg} `;
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (modeFilter && rule.mode !== modeFilter) continue;
+    if (!rule.replyGuidance.trim()) continue;
+
+    const keywords = rule.triggerKeywords
+      .split(/[,;\n]+/)
+      .map((k) => normalizeMatchText(k))
+      .filter(Boolean);
+
+    for (const kw of keywords) {
+      // Exact phrase boundary match for short words (<=3 chars like "hi", "id") to avoid false hits
+      if (kw.length <= 3) {
+        if (paddedMsg.includes(` ${kw} `)) return rule;
+      } else if (normalizedMsg.includes(kw)) {
+        return rule;
+      }
+    }
+  }
+  return null;
 }
 
 async function markHandedOff(db: Firestore, playerId: string): Promise<void> {
@@ -114,6 +289,11 @@ async function rollbackClaimedSlot(
 }
 
 async function loadHubGroundingContext(db: Firestore): Promise<string> {
+  const now = Date.now();
+  if (cachedHubContext && cachedHubContext.expiresAt > now) {
+    return cachedHubContext.value;
+  }
+
   const [platformsSnap, configSnap] = await Promise.all([
     db.collection('platforms').limit(40).get().catch(() => null),
     db.collection('app_settings').doc('public_config').get().catch(() => null),
@@ -151,7 +331,9 @@ async function loadHubGroundingContext(db: Firestore): Promise<string> {
     }
   }
 
-  return lines.join('\n');
+  const value = lines.join('\n');
+  cachedHubContext = { value, expiresAt: now + HUB_CACHE_TTL_MS };
+  return value;
 }
 
 function buildConversationTranscript(
@@ -179,35 +361,66 @@ function buildConversationTranscript(
         ? `Player (about ${platformCtx})`
         : sender;
 
-    lines.push(`${prefix}: ${content.slice(0, 800)}`);
+    lines.push(`${prefix}: ${content.slice(0, 600)}`);
   }
 
   return lines.join('\n');
 }
 
-function buildSystemInstruction(replyNumber: number, groundingContext: string): string {
-  const isFinalReply = replyNumber >= MAX_AI_REPLIES;
+function buildSystemInstruction(
+  config: AiTrainingConfig,
+  replyNumber: number,
+  groundingContext: string,
+  priorityAiRule: AiTrainingRule | null,
+): string {
+  const maxReplies = config.maxReplies;
+  const isFinalReply = replyNumber >= maxReplies;
 
   const parts = [
     'You are the friendly MILON Gaming Hub Live Chat AI Support Assistant.',
-    'Always reply in the exact same language and style the player used (for example: Roman Urdu if they write in Roman Urdu, English if English, Urdu if Urdu).',
-    'Keep every reply short, warm, and helpful — maximum 2 to 3 concise sentences.',
+    'Always reply in the exact same language and style the player used (Roman Urdu if Roman Urdu, English if English, Urdu if Urdu).',
+    'Keep every reply short, clear, and helpful — maximum 2 concise sentences.',
     'Never ask for passwords, card numbers, OTPs, CVVs, or private account credentials.',
-    'Never claim that a deposit, bonus, account creation, or cashout has already been approved, sent, or credited — those require the live human Admin team.',
-    'If the player asks for account creation, deposit, cashout, or sends a payment screenshot, acknowledge politely and note that the live Admin team will review and process it.',
+    'Never claim a deposit, bonus, account creation, or cashout is already approved or credited — live human Admin handles processing.',
   ];
+
+  if (config.customInstructions.trim()) {
+    parts.push(`Admin Training Instructions (follow closely):\n${config.customInstructions.trim()}`);
+  }
+
+  const aiGuidanceRules = config.rules.filter(
+    (r) => r.enabled && r.mode === 'ai' && r.replyGuidance.trim(),
+  );
+  if (aiGuidanceRules.length > 0) {
+    const ruleLines = aiGuidanceRules
+      .slice(0, 20)
+      .map(
+        (r) =>
+          `- If player asks about [${r.triggerKeywords || r.title}]: ${r.replyGuidance.trim()}`,
+      );
+    parts.push(`Trained Response Guide:\n${ruleLines.join('\n')}`);
+  }
+
+  if (priorityAiRule) {
+    parts.push(
+      `PRIORITY MATCH ("${priorityAiRule.title}") — Base your reply closely on this trained guidance:\n${priorityAiRule.replyGuidance.trim()}`,
+    );
+  }
 
   if (groundingContext) {
     parts.push(`Verified MILON Gaming Hub facts:\n${groundingContext}`);
   }
 
   if (isFinalReply) {
+    const handoffHint =
+      config.handoffMessage.trim() ||
+      'A live human Admin support agent will take over from here and reply shortly.';
     parts.push(
-      `This is your FINAL automatic reply (reply ${replyNumber} of ${MAX_AI_REPLIES}). Briefly answer the player's message and warmly let them know that a live human Admin support agent will take over from here and reply shortly.`,
+      `FINAL automatic reply (${replyNumber} of ${maxReplies}): Answer briefly and warmly include this handoff: "${handoffHint}"`,
     );
   } else {
     parts.push(
-      `This is automatic reply ${replyNumber} of ${MAX_AI_REPLIES}. Answer briefly and invite the player to share any quick detail (like which game platform or what help they need) so our team can assist faster.`,
+      `Automatic reply ${replyNumber} of ${maxReplies}. Answer directly and quickly.`,
     );
   }
 
@@ -234,10 +447,74 @@ function classifyGeminiError(err: unknown): { status: number; code: string; erro
   return { status: 502, code: 'AI_UPSTREAM_ERROR', error: sanitized || 'AI reply request failed.' };
 }
 
+async function generateReplyFromConfig(
+  ai: GoogleGenAI,
+  config: AiTrainingConfig,
+  replyNumber: number,
+  latestPlayerText: string,
+  transcript: string,
+  groundingContext: string,
+): Promise<{
+  replyText: string;
+  replyMode: 'instant' | 'ai';
+  matchedRuleTitle?: string;
+}> {
+  // Fast path: exact/keyword Instant Reply rule (zero LLM latency!)
+  const instantRule = matchKeywordRule(latestPlayerText, config.rules, 'instant');
+  if (instantRule) {
+    let text = instantRule.replyGuidance.trim();
+    if (replyNumber >= config.maxReplies && config.handoffMessage.trim()) {
+      const handoff = config.handoffMessage.trim();
+      if (!text.toLowerCase().includes(handoff.toLowerCase().slice(0, 20))) {
+        text = `${text}\n\n${handoff}`;
+      }
+    }
+    return {
+      replyText: text.slice(0, 1200),
+      replyMode: 'instant',
+      matchedRuleTitle: instantRule.title,
+    };
+  }
+
+  // AI path: fast low-latency Gemini generation guided by Admin training rules
+  const priorityAiRule = matchKeywordRule(latestPlayerText, config.rules, 'ai');
+  const systemInstruction = buildSystemInstruction(
+    config,
+    replyNumber,
+    groundingContext,
+    priorityAiRule,
+  );
+
+  const promptInput = transcript
+    ? `Recent chat:\n${transcript}\n\nWrite the short next reply to the player's latest message.`
+    : `Player: ${latestPlayerText || 'Hello'}\n\nWrite the short next reply.`;
+
+  const model: AiModelOption =
+    config.model === SMART_MODEL ? SMART_MODEL : DEFAULT_FAST_MODEL;
+
+  const interaction = await ai.interactions.create({
+    model,
+    input: promptInput,
+    system_instruction: systemInstruction,
+    generation_config: {
+      thinking_level: 'minimal',
+    },
+    store: false,
+  });
+
+  const replyText = (interaction.output_text ?? '').trim().slice(0, 1200);
+  return {
+    replyText,
+    replyMode: 'ai',
+    matchedRuleTitle: priorityAiRule?.title,
+  };
+}
+
 export async function handleAiAgentReply(
   body: unknown,
   requestOrigin?: string,
 ): Promise<{ status: number; result: AiReplyResult }> {
+  const startedAt = Date.now();
   const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const playerId = typeof input.playerId === 'string' ? input.playerId.trim() : '';
   const messageId = typeof input.messageId === 'string' ? input.messageId.trim() : '';
@@ -249,18 +526,6 @@ export async function handleAiAgentReply(
         ok: false,
         code: 'INVALID_PARAMS',
         error: 'Valid playerId and messageId are required.',
-      },
-    };
-  }
-
-  const ai = getGeminiClient();
-  if (!ai) {
-    return {
-      status: 503,
-      result: {
-        ok: false,
-        code: 'AI_UNCONFIGURED',
-        error: 'GEMINI_API_KEY is not configured on the server.',
       },
     };
   }
@@ -283,7 +548,26 @@ export async function handleAiAgentReply(
   try {
     const convRef = db.collection('conversations').doc(playerId);
     const msgRef = convRef.collection('messages').doc(messageId);
-    const [convSnap, msgSnap] = await Promise.all([convRef.get(), msgRef.get()]);
+
+    // Parallelize all initial reads in ONE round-trip instead of sequential queries
+    const [config, convSnap, msgSnap, historySnap, groundingContext] = await Promise.all([
+      loadAiTrainingConfig(db),
+      convRef.get(),
+      msgRef.get(),
+      convRef.collection('messages').orderBy('createdAt', 'desc').limit(15).get(),
+      loadHubGroundingContext(db),
+    ]);
+
+    if (!config.enabled) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          skipped: true,
+          reason: 'AI_DISABLED',
+        },
+      };
+    }
 
     if (!convSnap.exists || !msgSnap.exists) {
       return {
@@ -320,14 +604,36 @@ export async function handleAiAgentReply(
       };
     }
 
-    if (await hasHumanAdminReplied(db, playerId)) {
-      await markHandedOff(db, playerId);
+    const humanAdminActive = historySnap.docs.some((doc) => {
+      const d = doc.data();
+      return d.sender === 'admin' && d.platformContext !== AI_AGENT_CONTEXT;
+    });
+
+    if (humanAdminActive) {
+      void markHandedOff(db, playerId);
       return {
         status: 200,
         result: {
           ok: true,
           skipped: true,
           reason: 'HUMAN_ADMIN_ACTIVE',
+        },
+      };
+    }
+
+    const latestPlayerText =
+      typeof msgData.text === 'string' ? msgData.text.trim() : '';
+
+    // Check upfront if an instant rule matches (works even without Gemini latency!)
+    const instantCandidate = matchKeywordRule(latestPlayerText, config.rules, 'instant');
+    const ai = getGeminiClient();
+    if (!instantCandidate && !ai) {
+      return {
+        status: 503,
+        result: {
+          ok: false,
+          code: 'AI_UNCONFIGURED',
+          error: 'GEMINI_API_KEY is not configured on the server.',
         },
       };
     }
@@ -351,7 +657,7 @@ export async function handleAiAgentReply(
       }
 
       const count = typeof data.replyCount === 'number' ? data.replyCount : 0;
-      if (count >= MAX_AI_REPLIES) {
+      if (count >= config.maxReplies) {
         return { claimed: false, reason: 'LIMIT_REACHED' };
       }
 
@@ -385,33 +691,24 @@ export async function handleAiAgentReply(
     }
 
     const replyNumber = claim.replyNumber;
+    const transcript = buildConversationTranscript(historySnap.docs.slice(0, 10));
 
-    let replyText = '';
+    let generated: {
+      replyText: string;
+      replyMode: 'instant' | 'ai';
+      matchedRuleTitle?: string;
+    };
+
     try {
-      const [historySnap, groundingContext] = await Promise.all([
-        convRef.collection('messages').orderBy('createdAt', 'desc').limit(12).get(),
-        loadHubGroundingContext(db),
-      ]);
-
-      const transcript = buildConversationTranscript(historySnap.docs);
-      const systemInstruction = buildSystemInstruction(replyNumber, groundingContext);
-
-      const promptInput = transcript
-        ? `Conversation history (most recent message last):\n${transcript}\n\nWrite the next concise MILON support reply to the player's latest message.`
-        : 'The player just started a Live Chat message. Greet them warmly and ask how we can help.';
-
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        input: promptInput,
-        system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
-      });
-
-      replyText = (interaction.output_text ?? '').trim().slice(0, 1200);
-      if (!replyText) {
+      generated = await generateReplyFromConfig(
+        ai as GoogleGenAI,
+        config,
+        replyNumber,
+        latestPlayerText,
+        transcript,
+        groundingContext,
+      );
+      if (!generated.replyText) {
         await rollbackClaimedSlot(db, playerId, messageId);
         return {
           status: 502,
@@ -435,29 +732,43 @@ export async function handleAiAgentReply(
       };
     }
 
-    // Re-check right before writing in case a human Admin replied while Gemini was thinking
-    if (await hasHumanAdminReplied(db, playerId)) {
-      await markHandedOff(db, playerId);
-      return {
-        status: 200,
-        result: {
-          ok: true,
-          skipped: true,
-          reason: 'HUMAN_ADMIN_ACTIVE',
-        },
-      };
+    // Re-check for human Admin takeover only if we waited on the LLM (instant rules finish in <300ms)
+    if (generated.replyMode === 'ai') {
+      const checkSnap = await convRef
+        .collection('messages')
+        .orderBy('createdAt', 'desc')
+        .limit(6)
+        .get()
+        .catch(() => null);
+      const adminTookOver = Boolean(
+        checkSnap?.docs.some((doc) => {
+          const d = doc.data();
+          return d.sender === 'admin' && d.platformContext !== AI_AGENT_CONTEXT;
+        }),
+      );
+      if (adminTookOver) {
+        await markHandedOff(db, playerId);
+        return {
+          status: 200,
+          result: {
+            ok: true,
+            skipped: true,
+            reason: 'HUMAN_ADMIN_ACTIVE',
+          },
+        };
+      }
     }
 
     const aiMsgId = `ai_${crypto.randomBytes(8).toString('hex')}`;
     const aiMsgRef = convRef.collection('messages').doc(aiMsgId);
-    const preview = replyText.slice(0, 160);
+    const preview = generated.replyText.slice(0, 160);
 
     const batch = db.batch();
     batch.set(aiMsgRef, {
       id: aiMsgId,
       playerId,
       sender: 'admin',
-      text: replyText,
+      text: generated.replyText,
       messageType: 'text',
       attachmentId: '',
       attachmentUrl: '',
@@ -491,6 +802,9 @@ export async function handleAiAgentReply(
         replied: true,
         replyNumber,
         messageId: aiMsgId,
+        replyMode: generated.replyMode,
+        matchedRuleTitle: generated.matchedRuleTitle,
+        latencyMs: Date.now() - startedAt,
       },
     };
   } catch (err) {
@@ -503,6 +817,199 @@ export async function handleAiAgentReply(
         error: message
           .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+/g, '[redacted-email]')
           .slice(0, 260),
+      },
+    };
+  }
+}
+
+async function verifyChatAdminRequest(
+  authHeader: string | undefined,
+): Promise<
+  | { ok: true; db: Firestore; email: string }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const bearerMatch = authHeader?.match(/^Bearer\s+(.+)$/i);
+  const idToken = bearerMatch?.[1]?.trim();
+  if (!idToken) {
+    return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'Missing Admin Bearer token.' };
+  }
+
+  try {
+    const { app, db } = getAdminServices();
+    const decoded = await getAuth(app).verifyIdToken(idToken);
+    if (!decoded.email_verified || !decoded.email) {
+      return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Verified admin email is required.' };
+    }
+    const allowed = await isAuthorizedChatAdmin(db, decoded.email);
+    if (!allowed) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        error: 'Admin does not have Live Chat permission.',
+      };
+    }
+    return { ok: true, db, email: decoded.email.toLowerCase() };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_TOKEN',
+      error: message.slice(0, 200),
+    };
+  }
+}
+
+export async function handleGetAiTrainingConfig(
+  authHeader: string | undefined,
+): Promise<{ status: number; result: Record<string, unknown> }> {
+  const auth = await verifyChatAdminRequest(authHeader);
+  if (!auth.ok) {
+    return { status: auth.status, result: { ok: false, code: auth.code, error: auth.error } };
+  }
+
+  cachedTrainingConfig = null;
+  const config = await loadAiTrainingConfig(auth.db);
+  return {
+    status: 200,
+    result: {
+      ok: true,
+      config,
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    },
+  };
+}
+
+export async function handleSaveAiTrainingConfig(
+  authHeader: string | undefined,
+  body: unknown,
+): Promise<{ status: number; result: Record<string, unknown> }> {
+  const auth = await verifyChatAdminRequest(authHeader);
+  if (!auth.ok) {
+    return { status: auth.status, result: { ok: false, code: auth.code, error: auth.error } };
+  }
+
+  const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const rawConfig = payload.config ?? payload;
+  const clean = sanitizeTrainingConfig(rawConfig);
+
+  try {
+    const nowIso = new Date().toISOString();
+    await auth.db
+      .collection(CONFIG_DOC_PATH[0])
+      .doc(CONFIG_DOC_PATH[1])
+      .set({
+        enabled: clean.enabled,
+        maxReplies: clean.maxReplies,
+        model: clean.model,
+        customInstructions: clean.customInstructions,
+        handoffMessage: clean.handoffMessage,
+        rules: clean.rules,
+        updatedAt: FieldValue.serverTimestamp(),
+        updatedBy: auth.email,
+      });
+
+    const savedConfig: AiTrainingConfig = {
+      ...clean,
+      updatedAt: nowIso,
+      updatedBy: auth.email,
+    };
+    cachedTrainingConfig = {
+      value: savedConfig,
+      expiresAt: Date.now() + TRAINING_CACHE_TTL_MS,
+    };
+
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        config: savedConfig,
+      },
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      status: 500,
+      result: {
+        ok: false,
+        code: 'TRAINING_SAVE_ERROR',
+        error: message.slice(0, 220),
+      },
+    };
+  }
+}
+
+export async function handleTestAiTrainingReply(
+  authHeader: string | undefined,
+  body: unknown,
+): Promise<{ status: number; result: Record<string, unknown> }> {
+  const auth = await verifyChatAdminRequest(authHeader);
+  if (!auth.ok) {
+    return { status: auth.status, result: { ok: false, code: auth.code, error: auth.error } };
+  }
+
+  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const sampleMessage =
+    typeof input.message === 'string' ? input.message.trim().slice(0, 600) : '';
+  if (!sampleMessage) {
+    return {
+      status: 400,
+      result: { ok: false, code: 'EMPTY_MESSAGE', error: 'Enter a sample player message to test.' },
+    };
+  }
+
+  const replyNumberRaw = Number(input.replyNumber);
+  const config = input.draftConfig
+    ? sanitizeTrainingConfig(input.draftConfig)
+    : await loadAiTrainingConfig(auth.db);
+  const replyNumber = Number.isFinite(replyNumberRaw)
+    ? Math.min(config.maxReplies, Math.max(1, Math.round(replyNumberRaw)))
+    : 1;
+
+  const ai = getGeminiClient();
+  const instantCandidate = matchKeywordRule(sampleMessage, config.rules, 'instant');
+  if (!instantCandidate && !ai) {
+    return {
+      status: 503,
+      result: {
+        ok: false,
+        code: 'AI_UNCONFIGURED',
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      },
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const groundingContext = await loadHubGroundingContext(auth.db);
+    const generated = await generateReplyFromConfig(
+      ai as GoogleGenAI,
+      config,
+      replyNumber,
+      sampleMessage,
+      `Player: ${sampleMessage}`,
+      groundingContext,
+    );
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        reply: generated.replyText,
+        mode: generated.replyMode,
+        matchedRuleTitle: generated.matchedRuleTitle || null,
+        model: generated.replyMode === 'instant' ? 'instant-rule' : config.model,
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    return {
+      status: classified.status,
+      result: {
+        ok: false,
+        code: classified.code,
+        error: classified.error,
       },
     };
   }

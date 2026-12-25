@@ -12,6 +12,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  Bot,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -126,6 +127,7 @@ import { PushNotificationSettingsPanel } from '../components/PushNotificationBan
 import { PlatformCrest } from '../components/BrandAssets';
 import { AdminInstallPopup } from '../components/InstallPopups';
 import { AdminSettingsTab } from '../components/AdminSettingsTab';
+import { AdminAiAgentTab } from '../components/AdminAiAgentTab';
 import {
   DEFAULT_HUB_PUBLIC_CONFIG,
   EMPTY_INSTALL_STATS,
@@ -148,7 +150,7 @@ interface AdminDashboardProps {
   onRedirectHome: () => void;
 }
 
-type AdminTab = 'chat' | 'platforms' | 'admins' | 'settings';
+type AdminTab = 'chat' | 'ai' | 'platforms' | 'admins' | 'settings';
 type ConvFilter = 'all' | 'online' | 'offline' | 'unread' | 'trash';
 
 function formatRelativeOrTime(date: Date | null): string {
@@ -339,6 +341,7 @@ export function AdminDashboard({
       setAdminSession(session);
       setActiveTab((prev) => {
         if (prev === 'chat' && session.permissions.manageChat) return 'chat';
+        if (prev === 'ai' && session.permissions.manageChat) return 'ai';
         if (prev === 'platforms' && session.permissions.managePlatforms) return 'platforms';
         if (
           prev === 'settings' &&
@@ -1596,6 +1599,21 @@ export function AdminDashboard({
                     {totalUnreadAdmin}
                   </span>
                 )}
+              </button>
+            )}
+
+            {canManageChat && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ai')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'ai'
+                    ? 'milon-btn-gold'
+                    : 'text-[#B8B4CC] hover:text-white'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>AI Agent</span>
               </button>
             )}
 
@@ -2858,6 +2876,9 @@ export function AdminDashboard({
           }}
         />
       )}
+
+      {/* TAB 5: AI AGENT TRAINING */}
+      {activeTab === 'ai' && canManageChat && <AdminAiAgentTab />}
 
       {/* Owner-Only Admin Create / Edit Modal */}
       {adminModalOpen && isOwner && (
