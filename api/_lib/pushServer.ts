@@ -688,6 +688,55 @@ export async function handleNotifyAdmin(
   }
 }
 
+export async function dispatchAdminPaymentAlertPush(
+  playerId: string,
+  alertId: string,
+  title: string,
+  body: string,
+  requestOrigin?: string,
+): Promise<void> {
+  if (!PLAYER_ID_REGEX.test(playerId)) return;
+  try {
+    const { app, db } = getAdminServices();
+    const subSnap = await db
+      .collection('push_subscriptions')
+      .where('role', '==', 'admin')
+      .where('enabled', '==', true)
+      .limit(100)
+      .get();
+
+    const authorizedDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+    const authCache = new Map<string, boolean>();
+    for (const d of subSnap.docs) {
+      const adminEmail = String(d.get('adminEmail') || '').trim().toLowerCase();
+      let allowed = authCache.get(adminEmail);
+      if (allowed === undefined) {
+        allowed = await isAuthorizedChatAdmin(db, adminEmail);
+        authCache.set(adminEmail, allowed);
+      }
+      if (allowed) {
+        authorizedDocs.push(d);
+      }
+    }
+
+    if (authorizedDocs.length === 0) return;
+
+    await sendMulticastAndPrune(app, db, authorizedDocs, {
+      title: title.slice(0, 120),
+      body: body.slice(0, 180),
+      role: 'admin',
+      playerId,
+      messageId: alertId,
+      url: `/admin?playerId=${encodeURIComponent(playerId)}`,
+      icon: '/admin-pwa-192x192.png',
+      badge: '/milon-notif-badge.png',
+      origin: requestOrigin,
+    });
+  } catch {
+    // Non-blocking Admin alert notification
+  }
+}
+
 export async function dispatchPlayerPushForServerMessage(
   playerId: string,
   messageId: string,

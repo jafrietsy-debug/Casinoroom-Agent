@@ -6,6 +6,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -129,6 +130,11 @@ import { AdminInstallPopup } from '../components/InstallPopups';
 import { AdminSettingsTab } from '../components/AdminSettingsTab';
 import { AdminAiAgentTab } from '../components/AdminAiAgentTab';
 import {
+  dismissPaymentAlert,
+  fetchPaymentAlerts,
+  type PaymentAlertRecord,
+} from '../services/aiTrainingService';
+import {
   DEFAULT_HUB_PUBLIC_CONFIG,
   EMPTY_INSTALL_STATS,
   subscribeAllBonusClaims,
@@ -218,6 +224,8 @@ export function AdminDashboard({
   const [pinUpdatingMsgId, setPinUpdatingMsgId] = useState<string | null>(null);
   const [confirmDeleteMessage, setConfirmDeleteMessage] = useState<ChatMessageRecord | null>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
+  const [paymentAlerts, setPaymentAlerts] = useState<PaymentAlertRecord[]>([]);
+  const [dismissingAlertId, setDismissingAlertId] = useState<string | null>(null);
 
   // Welcome messages management state
   const [newWelcomeText, setNewWelcomeText] = useState('');
@@ -456,6 +464,53 @@ export function AdminDashboard({
     );
     return unsub;
   }, [canManageChat, selectedPlayerId]);
+
+  // 3b. Load Admin-only silent payment screenshot review alerts (never visible to players)
+  useEffect(() => {
+    if (!canManageChat || !user?.uid) {
+      setPaymentAlerts([]);
+      return;
+    }
+    let cancelled = false;
+    const refresh = async () => {
+      const list = await fetchPaymentAlerts();
+      if (!cancelled) setPaymentAlerts(list);
+    };
+    void refresh();
+    const timer = setInterval(() => {
+      void refresh();
+    }, 20_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [canManageChat, user?.uid, selectedPlayerId]);
+
+  const paymentAlertsByPlayer = useMemo(() => {
+    const map = new Map<string, PaymentAlertRecord[]>();
+    for (const alert of paymentAlerts) {
+      const existing = map.get(alert.playerId);
+      if (existing) {
+        existing.push(alert);
+      } else {
+        map.set(alert.playerId, [alert]);
+      }
+    }
+    return map;
+  }, [paymentAlerts]);
+
+  const activePlayerPaymentAlerts = selectedPlayerId
+    ? paymentAlertsByPlayer.get(selectedPlayerId) || []
+    : [];
+
+  const handleDismissAlert = async (alertId: string) => {
+    setDismissingAlertId(alertId);
+    const ok = await dismissPaymentAlert(alertId);
+    if (ok) {
+      setPaymentAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    }
+    setDismissingAlertId(null);
+  };
 
   // 4. Subscribe to delegated admin accounts strictly for the Owner
   useEffect(() => {
@@ -2099,6 +2154,12 @@ export function AdminDashboard({
                               aria-label="Pinned player"
                             />
                           )}
+                          {paymentAlertsByPlayer.has(conv.playerId) && (
+                            <AlertTriangle
+                              className="w-3.5 h-3.5 text-amber-400 shrink-0"
+                              aria-label="Payment review alert"
+                            />
+                          )}
                           <span className="text-[11px] text-[#8C8FA3]">
                             {online ? 'Online' : 'Offline'}
                           </span>
@@ -2266,6 +2327,43 @@ export function AdminDashboard({
                     </div>
                   </div>
                 </div>
+
+                {/* Admin-Only Payment Screenshot Alert Banner (invisible to players) */}
+                {activePlayerPaymentAlerts.length > 0 && (
+                  <div className="px-4 py-2.5 bg-amber-500/12 border-b border-amber-400/35 space-y-2 shrink-0">
+                    {activePlayerPaymentAlerts.map((alert) => (
+                      <div
+                        key={alert.id}
+                        className="flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="font-bold text-amber-200">
+                              Admin Only — Payment Screenshot Review
+                              {alert.detectedAmount ? ` (${alert.detectedAmount})` : ''}
+                            </p>
+                            <p className="text-amber-100/90 leading-snug">
+                              {alert.reasons.join(' · ')}
+                              {alert.adminNote ? ` — ${alert.adminNote}` : ''}
+                            </p>
+                            <p className="text-[11px] text-amber-200/75">
+                              Verify directly in your payment app before adding credit. (Player cannot see this notice.)
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDismissAlert(alert.id)}
+                          disabled={dismissingAlertId === alert.id}
+                          className="px-2.5 py-1 rounded-lg border border-amber-300/35 bg-amber-500/15 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {dismissingAlertId === alert.id ? '...' : 'Dismiss'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Pinned Messages & Links Area */}
                 <PinnedMessagesBar

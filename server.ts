@@ -17,7 +17,9 @@ import {
 } from './api/_lib/hubServer.ts';
 import {
   handleAiAgentReply,
+  handleDismissPaymentAlert,
   handleGetAiTrainingConfig,
+  handleGetPaymentAlerts,
   handleSaveAiTrainingConfig,
   handleTestAiTrainingReply,
 } from './api/_lib/aiAgentServer.ts';
@@ -128,6 +130,19 @@ async function startServer() {
       return;
     }
     const { status, result } = await handleSaveAiTrainingConfig(req.headers.authorization, body);
+    res.status(status).json(result);
+  });
+
+  app.get('/api/chat/payment-alerts', async (req, res) => {
+    const { status, result } = await handleGetPaymentAlerts(req.headers.authorization);
+    res.status(status).json(result);
+  });
+
+  app.post('/api/chat/payment-alerts', async (req, res) => {
+    const { status, result } = await handleDismissPaymentAlert(
+      req.headers.authorization,
+      req.body,
+    );
     res.status(status).json(result);
   });
 

@@ -122,3 +122,56 @@ export async function testAiTrainingReply(
   }
   return data;
 }
+
+export interface PaymentAlertRecord {
+  id: string;
+  playerId: string;
+  playerName: string;
+  messageId: string;
+  paymentApp: string;
+  detectedAmount: string;
+  detectedDateText: string;
+  isDuplicate: boolean;
+  duplicateSamePlayer: boolean;
+  isOldDate: boolean;
+  isPossibleEdit: boolean;
+  reasons: string[];
+  adminNote: string;
+  createdAt: string | null;
+}
+
+export async function fetchPaymentAlerts(): Promise<PaymentAlertRecord[]> {
+  try {
+    const authHeader = await getAdminAuthHeader();
+    const res = await fetch('/api/chat/payment-alerts', {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      alerts?: PaymentAlertRecord[];
+    };
+    if (!res.ok || !data.ok || !Array.isArray(data.alerts)) return [];
+    return data.alerts;
+  } catch {
+    return [];
+  }
+}
+
+export async function dismissPaymentAlert(alertId: string): Promise<boolean> {
+  try {
+    const authHeader = await getAdminAuthHeader();
+    const res = await fetch('/api/chat/payment-alerts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({ alertId }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

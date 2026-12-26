@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import {
+  dispatchAdminPaymentAlertPush,
   dispatchPlayerPushForServerMessage,
   getAdminServices,
   isAuthorizedChatAdmin,
@@ -369,6 +370,100 @@ async function loadHubGroundingContext(db: Firestore): Promise<string> {
   return value;
 }
 
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_AI_IMAGE_BYTES = 4 * 1024 * 1024;
+
+interface AiImageAttachment {
+  mimeType: string;
+  data: string;
+}
+
+function isImageMessageData(msgData: Record<string, unknown>): boolean {
+  const msgType = typeof msgData.messageType === 'string' ? msgData.messageType.toLowerCase() : '';
+  const mime = typeof msgData.attachmentMime === 'string' ? msgData.attachmentMime.toLowerCase() : '';
+  if (msgType === 'image') return true;
+  return mime.startsWith('image/');
+}
+
+function normalizeImageMime(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'image/jpg') return 'image/jpeg';
+  if (SUPPORTED_IMAGE_MIME_TYPES.has(lower)) return lower;
+  return 'image/jpeg';
+}
+
+async function loadImageAttachmentForAi(
+  db: Firestore,
+  msgData: Record<string, unknown>,
+): Promise<AiImageAttachment | null> {
+  const attachmentUrl =
+    typeof msgData.attachmentUrl === 'string' ? msgData.attachmentUrl.trim() : '';
+  const attachmentId =
+    typeof msgData.attachmentId === 'string' ? msgData.attachmentId.trim() : '';
+  const declaredMime =
+    typeof msgData.attachmentMime === 'string' ? msgData.attachmentMime.trim() : '';
+
+  // 1. Firebase Storage / HTTPS URL
+  if (attachmentUrl && /^https:\/\//i.test(attachmentUrl)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(attachmentUrl, { signal: controller.signal });
+      if (!res.ok) return null;
+      const contentLength = Number(res.headers.get('content-length') || 0);
+      if (contentLength > MAX_AI_IMAGE_BYTES) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length === 0 || buf.length > MAX_AI_IMAGE_BYTES) return null;
+      const mimeType = normalizeImageMime(
+        res.headers.get('content-type')?.split(';')[0] || declaredMime || 'image/jpeg',
+      );
+      return {
+        mimeType,
+        data: buf.toString('base64'),
+      };
+    } catch {
+      // Fall through to Firestore chunks fallback if attachmentId is present
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Bounded Firestore chunked attachment (chat_attachments/{attachmentId}/chunks)
+  if (attachmentId && /^att_[a-zA-Z0-9]{10,64}$/.test(attachmentId)) {
+    try {
+      const headerRef = db.collection('chat_attachments').doc(attachmentId);
+      const [headerSnap, chunksSnap] = await Promise.all([
+        headerRef.get(),
+        headerRef.collection('chunks').orderBy('index', 'asc').get(),
+      ]);
+      if (!headerSnap.exists || chunksSnap.empty) return null;
+      const header = headerSnap.data() || {};
+      const base64 = chunksSnap.docs.map((d) => String(d.data().data || '')).join('');
+      if (!base64) return null;
+      const estimatedBytes = Math.floor((base64.length * 3) / 4);
+      if (estimatedBytes > MAX_AI_IMAGE_BYTES) return null;
+      const mimeType = normalizeImageMime(
+        typeof header.mimeType === 'string' && header.mimeType
+          ? header.mimeType
+          : declaredMime || 'image/jpeg',
+      );
+      return {
+        mimeType,
+        data: base64,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 function buildConversationTranscript(
   docs: FirebaseFirestore.QueryDocumentSnapshot[],
 ): string {
@@ -384,7 +479,7 @@ function buildConversationTranscript(
 
     let content = text;
     if (!content) {
-      if (msgType === 'image') content = '[Player sent an image screenshot]';
+      if (msgType === 'image') content = '[Player sent an image attachment]';
       else if (msgType === 'file') content = '[Player sent a file attachment]';
       else continue;
     }
@@ -400,12 +495,15 @@ function buildConversationTranscript(
   return lines.join('\n');
 }
 
+type ImageInspectionState = 'none' | 'attached' | 'unavailable';
+
 function buildSystemInstruction(
   config: AiTrainingConfig,
   replyNumber: number,
   groundingContext: string,
   priorityAiRule: AiTrainingRule | null,
   isRuleFallback = false,
+  imageState: ImageInspectionState = 'none',
 ): string {
   const maxReplies = config.maxReplies;
   const isFinalReply = !isRuleFallback && replyNumber >= maxReplies;
@@ -421,6 +519,29 @@ function buildSystemInstruction(
     'Never ask for passwords, card numbers, OTPs, CVVs, or private account credentials.',
     'Never claim a deposit, bonus, account creation, or cashout is already approved or credited — live human Admin handles processing.',
   ];
+
+  if (imageState === 'attached') {
+    parts.push(
+      [
+        'IMAGE VERIFICATION RULE (CRITICAL — OVERRIDES PAYMENT/DEPOSIT RULES):',
+        '- Look carefully at the ACTUAL attached image before deciding your reply.',
+        '- ONLY treat it as a payment screenshot/receipt if it genuinely shows a payment confirmation or transfer receipt (e.g., Cash App, Chime, Zelle, Venmo, PayPal, Apple Pay, bank transfer, or BTC/crypto receipt with an amount, transaction status like Completed/Pending/Sent, recipient/tag, or receipt screen).',
+        '- If it IS a real payment screenshot: warmly thank them for the payment receipt (mention the visible amount if clearly readable), let them know our live Admin team is verifying it (never claim it is already credited), AND follow this exact payment-app verification rule based on which app is shown in the screenshot:',
+        '  * Chime (green/white Chime receipt, "Pay Anyone", or Chime branding): politely ask the player for their Chime name (sender name) for verification.',
+        '  * Cash App (black/green Cash App receipt, green "Completed" button, "$cashtag" style, or Cash App branding): politely ask the player for their Cash Tag ($cashtag) for verification (if they already shared their sender Cash Tag in the chat, do not ask again).',
+        '  * PayPal (PayPal branding, blue/white receipt, "You sent" / PayPal transaction screen): politely ask the player for their PayPal email for verification (if they already shared it in the chat, do not ask again).',
+        '  * BTC / Bitcoin / Crypto (Bitcoin logo, BTC amount, wallet transfer, blockchain hash, Coinbase/Exodus/Cash App Bitcoin send screen): DO NOT ask for any Chime name, Cash Tag, email, wallet address, or extra info — simply thank them and say our team is verifying the BTC payment.',
+        '  * Other or unclear payment app: simply thank them for the payment screenshot and say our team is verifying it without guessing an app or asking for the wrong detail.',
+        '- If it is NOT a payment screenshot (for example: a photo of an animal like a panda, selfie, meme, scenery, random photo, chat screenshot, or blurry/blank image): DO NOT call it a payment screenshot, DO NOT say our team is verifying your payment, and DO NOT ask for any Cash Tag/Chime name/PayPal email! Politely tell them it does not look like a payment receipt, and ask them to upload a clear payment receipt if they meant to confirm a deposit, or ask how else you can help.',
+        '- If it is a game screen or app error screenshot (not a payment receipt): acknowledge it as a game/app screenshot and ask what issue or account help they need.',
+        '- If the player wrote a caption claiming "paid"/"deposit" but the image is clearly NOT a payment receipt, politely clarify that the uploaded image does not appear to be a payment receipt.',
+      ].join('\n'),
+    );
+  } else if (imageState === 'unavailable') {
+    parts.push(
+      'IMAGE RULE: The player sent an image attachment, but the image preview could not be read automatically. DO NOT assume it is a payment screenshot and DO NOT say our team is verifying a payment. Politely ask the player to briefly mention what the image is or re-upload it clearly.',
+    );
+  }
 
   if (config.customInstructions.trim()) {
     parts.push(`Admin Training Instructions (follow closely):\n${config.customInstructions.trim()}`);
@@ -493,6 +614,266 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface PaymentScreenshotInspection {
+  isPaymentScreenshot: boolean;
+  paymentApp: 'cashapp' | 'chime' | 'paypal' | 'btc' | 'other' | 'none';
+  detectedAmount: string;
+  detectedDateText: string;
+  isOldDate: boolean;
+  isPossibleEdit: boolean;
+  flags: string[];
+  adminNote: string;
+}
+
+interface DuplicateHashCheckResult {
+  imageHash: string;
+  isDuplicate: boolean;
+  samePlayer: boolean;
+  firstSeenAtIso?: string;
+}
+
+async function checkAndRecordImageHash(
+  db: Firestore,
+  imageBase64: string,
+  playerId: string,
+  messageId: string,
+): Promise<DuplicateHashCheckResult | null> {
+  try {
+    const raw = Buffer.from(imageBase64, 'base64');
+    if (raw.length === 0) return null;
+    const imageHash = crypto.createHash('sha256').update(raw).digest('hex');
+    const hashRef = db.collection('ai_payment_image_hashes').doc(imageHash);
+
+    return await db.runTransaction<DuplicateHashCheckResult>(async (tx) => {
+      const snap = await tx.get(hashRef);
+      if (!snap.exists) {
+        tx.set(hashRef, {
+          imageHash,
+          firstPlayerId: playerId,
+          firstMessageId: messageId,
+          seenCount: 1,
+          firstSeenAt: FieldValue.serverTimestamp(),
+          lastSeenAt: FieldValue.serverTimestamp(),
+        });
+        return { imageHash, isDuplicate: false, samePlayer: false };
+      }
+
+      const data = snap.data() || {};
+      const firstPlayerId = typeof data.firstPlayerId === 'string' ? data.firstPlayerId : '';
+      const firstSeenMs = messageTimestampToMs(data.firstSeenAt);
+      const isSameMessage =
+        typeof data.firstMessageId === 'string' && data.firstMessageId === messageId;
+
+      if (isSameMessage) {
+        return { imageHash, isDuplicate: false, samePlayer: false };
+      }
+
+      tx.update(hashRef, {
+        seenCount: FieldValue.increment(1),
+        lastPlayerId: playerId,
+        lastMessageId: messageId,
+        lastSeenAt: FieldValue.serverTimestamp(),
+      });
+
+      return {
+        imageHash,
+        isDuplicate: true,
+        samePlayer: firstPlayerId === playerId,
+        firstSeenAtIso: firstSeenMs ? new Date(firstSeenMs).toISOString() : undefined,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function saveAdminPaymentAlertIfFlagged(
+  db: Firestore,
+  params: {
+    playerId: string;
+    playerName: string;
+    messageId: string;
+    inspection: PaymentScreenshotInspection | null;
+    duplicate: DuplicateHashCheckResult | null;
+    requestOrigin?: string;
+  },
+): Promise<void> {
+  const { playerId, playerName, messageId, inspection, duplicate, requestOrigin } = params;
+  if (!inspection?.isPaymentScreenshot) return;
+
+  const isDuplicate = Boolean(duplicate?.isDuplicate);
+  const isOldDate = Boolean(inspection.isOldDate);
+  const isPossibleEdit = Boolean(inspection.isPossibleEdit);
+
+  if (!isDuplicate && !isOldDate && !isPossibleEdit) return;
+
+  const reasons: string[] = [];
+  if (isDuplicate) {
+    reasons.push(
+      duplicate?.samePlayer
+        ? 'Duplicate screenshot (sent before by this player)'
+        : 'Duplicate screenshot (already sent by another player)',
+    );
+  }
+  if (isOldDate) {
+    reasons.push(
+      inspection.detectedDateText
+        ? `Possible old date (${inspection.detectedDateText})`
+        : 'Possible old date on receipt',
+    );
+  }
+  if (isPossibleEdit) {
+    reasons.push('Possible visual edit / tampering clue');
+  }
+  for (const f of inspection.flags) {
+    const clean = f.trim().slice(0, 80);
+    if (clean && !reasons.includes(clean) && reasons.length < 5) {
+      reasons.push(clean);
+    }
+  }
+
+  const appLabelMap: Record<PaymentScreenshotInspection['paymentApp'], string> = {
+    cashapp: 'Cash App',
+    chime: 'Chime',
+    paypal: 'PayPal',
+    btc: 'BTC',
+    other: 'Payment App',
+    none: 'Payment App',
+  };
+  const appLabel = appLabelMap[inspection.paymentApp] || 'Payment App';
+  const amountText = inspection.detectedAmount?.trim().slice(0, 32) || '';
+  const alertId = `palert_${crypto.randomBytes(8).toString('hex')}`;
+
+  await db
+    .collection('ai_payment_alerts')
+    .doc(alertId)
+    .set({
+      id: alertId,
+      playerId,
+      playerName: playerName.slice(0, 60),
+      messageId,
+      paymentApp: inspection.paymentApp,
+      detectedAmount: amountText,
+      detectedDateText: (inspection.detectedDateText || '').trim().slice(0, 80),
+      isDuplicate,
+      duplicateSamePlayer: Boolean(duplicate?.samePlayer),
+      isOldDate,
+      isPossibleEdit,
+      reasons,
+      adminNote: (inspection.adminNote || '').trim().slice(0, 260),
+      dismissed: false,
+      createdAt: FieldValue.serverTimestamp(),
+    })
+    .catch(() => {});
+
+  const summaryParts = [
+    `${playerName} (${appLabel}${amountText ? ` ${amountText}` : ''})`,
+    reasons.slice(0, 2).join(' · '),
+    'Verify in your payment app.',
+  ];
+  await dispatchAdminPaymentAlertPush(
+    playerId,
+    alertId,
+    'Payment Review Alert (Admin Only)',
+    summaryParts.join(' — '),
+    requestOrigin,
+  );
+}
+
+const IMAGE_INSPECTION_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: {
+      type: 'string',
+      description:
+        'Short polite English reply to the player (max 2 sentences). NEVER mention fake, edited, old, duplicate, suspicious, or warning to the player.',
+    },
+    isPaymentScreenshot: { type: 'boolean' },
+    paymentApp: {
+      type: 'string',
+      enum: ['cashapp', 'chime', 'paypal', 'btc', 'other', 'none'],
+    },
+    detectedAmount: {
+      type: 'string',
+      description: 'Visible payment amount such as "$400.00", or empty string if unclear.',
+    },
+    detectedDateText: {
+      type: 'string',
+      description: 'Exact visible date/time text on the receipt, or empty string if absent/cropped.',
+    },
+    isOldDate: {
+      type: 'boolean',
+      description:
+        'True ONLY if a full/explicit date is clearly visible on the receipt and is older than 1 day before current UTC date (or from a prior year). False if date says Today, Yesterday, or has no calendar date.',
+    },
+    isPossibleEdit: {
+      type: 'boolean',
+      description:
+        'True ONLY if there are noticeable visual editing/tampering clues (misaligned fonts, mismatched background boxes around amount/name/status, warped digits, blurry edited area, wrong button/status formatting).',
+    },
+    flags: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Short Admin-only reason strings (empty if no risk).',
+    },
+    adminNote: {
+      type: 'string',
+      description: 'One concise Admin-only note explaining why Admin should double check in their payment app, or empty string if normal.',
+    },
+  },
+  required: [
+    'reply',
+    'isPaymentScreenshot',
+    'paymentApp',
+    'detectedAmount',
+    'detectedDateText',
+    'isOldDate',
+    'isPossibleEdit',
+    'flags',
+    'adminNote',
+  ],
+};
+
+function parseInspectionJson(rawText: string): {
+  replyText: string;
+  inspection: PaymentScreenshotInspection | null;
+} {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { replyText: '', inspection: null };
+  try {
+    const cleaned = trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned) as Partial<PaymentScreenshotInspection & { reply?: string }>;
+    const replyText = typeof parsed.reply === 'string' ? parsed.reply.trim().slice(0, 1200) : '';
+    if (!replyText) return { replyText: '', inspection: null };
+
+    const validApps = new Set(['cashapp', 'chime', 'paypal', 'btc', 'other', 'none']);
+    const paymentApp = validApps.has(String(parsed.paymentApp))
+      ? (parsed.paymentApp as PaymentScreenshotInspection['paymentApp'])
+      : 'other';
+
+    return {
+      replyText,
+      inspection: {
+        isPaymentScreenshot: Boolean(parsed.isPaymentScreenshot),
+        paymentApp,
+        detectedAmount: typeof parsed.detectedAmount === 'string' ? parsed.detectedAmount.slice(0, 40) : '',
+        detectedDateText: typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.slice(0, 80) : '',
+        isOldDate: Boolean(parsed.isOldDate),
+        isPossibleEdit: Boolean(parsed.isPossibleEdit),
+        flags: Array.isArray(parsed.flags)
+          ? parsed.flags.filter((x): x is string => typeof x === 'string').slice(0, 5)
+          : [],
+        adminNote: typeof parsed.adminNote === 'string' ? parsed.adminNote.slice(0, 260) : '',
+      },
+    };
+  } catch {
+    return { replyText: trimmed.slice(0, 1200), inspection: null };
+  }
+}
+
 async function generateReplyFromConfig(
   ai: GoogleGenAI,
   config: AiTrainingConfig,
@@ -501,58 +882,112 @@ async function generateReplyFromConfig(
   transcript: string,
   groundingContext: string,
   isRuleFallback = false,
+  options?: {
+    hasImageMessage?: boolean;
+    imageAttachment?: AiImageAttachment | null;
+  },
 ): Promise<{
   replyText: string;
   replyMode: 'instant' | 'ai';
   matchedRuleTitle?: string;
+  inspection?: PaymentScreenshotInspection | null;
 }> {
-  // Fast path: exact/keyword Instant Reply rule (zero LLM latency!)
-  const instantRule = matchKeywordRule(latestPlayerText, config.rules, 'instant');
-  if (instantRule) {
-    let text = instantRule.replyGuidance.trim();
-    if (!isRuleFallback && replyNumber >= config.maxReplies && config.handoffMessage.trim()) {
-      const handoff = config.handoffMessage.trim();
-      if (!text.toLowerCase().includes(handoff.toLowerCase().slice(0, 20))) {
-        text = `${text}\n\n${handoff}`;
+  const hasImageMessage = Boolean(options?.hasImageMessage);
+  const imageAttachment = options?.imageAttachment || null;
+  const imageState: ImageInspectionState = !hasImageMessage
+    ? 'none'
+    : imageAttachment
+      ? 'attached'
+      : 'unavailable';
+
+  // Fast path: exact/keyword Instant Reply rule (bypassed on image messages so AI visually inspects the photo first!)
+  if (!hasImageMessage) {
+    const instantRule = matchKeywordRule(latestPlayerText, config.rules, 'instant');
+    if (instantRule) {
+      let text = instantRule.replyGuidance.trim();
+      if (!isRuleFallback && replyNumber >= config.maxReplies && config.handoffMessage.trim()) {
+        const handoff = config.handoffMessage.trim();
+        if (!text.toLowerCase().includes(handoff.toLowerCase().slice(0, 20))) {
+          text = `${text}\n\n${handoff}`;
+        }
       }
+      return {
+        replyText: text.slice(0, 1200),
+        replyMode: 'instant',
+        matchedRuleTitle: instantRule.title,
+      };
     }
-    return {
-      replyText: text.slice(0, 1200),
-      replyMode: 'instant',
-      matchedRuleTitle: instantRule.title,
-    };
   }
 
-  // AI path: fast low-latency Gemini generation guided by Admin training rules
-  const priorityAiRule = matchKeywordRule(latestPlayerText, config.rules, 'ai');
+  // AI path: fast low-latency Gemini generation guided by Admin training rules + real vision for images
+  const priorityAiRule = hasImageMessage
+    ? null
+    : matchKeywordRule(latestPlayerText, config.rules, 'ai');
   const systemInstruction = buildSystemInstruction(
     config,
     replyNumber,
     groundingContext,
     priorityAiRule,
     isRuleFallback,
+    imageState,
   );
 
-  const promptInput = transcript
-    ? `Recent chat:\n${transcript}\n\nWrite the short next reply to the player's latest message.`
-    : `Player: ${latestPlayerText || 'Hello'}\n\nWrite the short next reply.`;
+  const nowDateStr = new Date().toISOString().slice(0, 10);
+  const promptText = hasImageMessage
+    ? imageAttachment
+      ? `Current server date (UTC): ${nowDateStr}.\nThe player just sent the attached image${latestPlayerText ? ` with caption: "${latestPlayerText}"` : ''}.\n\nRecent chat context:\n${transcript}\n\nReturn JSON matching the schema:\n- "reply": the short, polite player-facing reply (STRICTLY NEVER mention fake, edited, old, duplicate, or suspicious to the player!). Follow the exact payment-app verification rule (Chime -> Chime name, Cash App -> Cash Tag, PayPal -> PayPal email, BTC -> ask nothing).\n- Fill out the silent Admin-only inspection fields (isPaymentScreenshot, paymentApp, detectedAmount, detectedDateText, isOldDate, isPossibleEdit, flags, adminNote).`
+      : `The player sent an image attachment that could not be loaded automatically${latestPlayerText ? ` with caption: "${latestPlayerText}"` : ''}.\n\nRecent chat context:\n${transcript}\n\nDo NOT assume it is a payment receipt. Politely ask them to briefly describe what they sent or re-upload clearly.`
+    : transcript
+      ? `Recent chat:\n${transcript}\n\nWrite the short next reply to the player's latest message.`
+      : `Player: ${latestPlayerText || 'Hello'}\n\nWrite the short next reply.`;
 
   const model: AiModelOption =
     config.model === SMART_MODEL ? SMART_MODEL : DEFAULT_FAST_MODEL;
 
   const interaction = await ai.interactions.create({
     model,
-    input: promptInput,
+    input: imageAttachment
+      ? [
+          {
+            type: 'image',
+            mime_type: imageAttachment.mimeType,
+            data: imageAttachment.data,
+          },
+          {
+            type: 'text',
+            text: promptText,
+          },
+        ]
+      : promptText,
     system_instruction: systemInstruction,
+    ...(imageAttachment
+      ? {
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: IMAGE_INSPECTION_JSON_SCHEMA,
+          },
+        }
+      : {}),
     generation_config: {
       thinking_level: 'minimal',
     },
     store: false,
   });
 
-  const replyText = (interaction.output_text ?? '').trim().slice(0, 1200);
+  const rawOutput = (interaction.output_text ?? '').trim();
+  if (imageAttachment) {
+    const { replyText, inspection } = parseInspectionJson(rawOutput);
+    return {
+      replyText,
+      replyMode: 'ai',
+      matchedRuleTitle: priorityAiRule?.title,
+      inspection,
+    };
+  }
+
   return {
-    replyText,
+    replyText: rawOutput.slice(0, 1200),
     replyMode: 'ai',
     matchedRuleTitle: priorityAiRule?.title,
   };
@@ -697,8 +1132,9 @@ export async function handleAiAgentReply(
       };
     }
 
+    const hasImageMessage = isImageMessageData(msgData);
     const ai = getGeminiClient();
-    if (!instantCandidate && !ai) {
+    if ((hasImageMessage || !instantCandidate) && !ai) {
       return {
         status: 503,
         result: {
@@ -839,11 +1275,15 @@ export async function handleAiAgentReply(
     }
 
     const transcript = buildConversationTranscript(historySnap.docs.slice(0, 10));
+    const imageAttachment = hasImageMessage
+      ? await loadImageAttachmentForAi(db, msgData)
+      : null;
 
     let generated: {
       replyText: string;
       replyMode: 'instant' | 'ai';
       matchedRuleTitle?: string;
+      inspection?: PaymentScreenshotInspection | null;
     };
 
     try {
@@ -855,6 +1295,10 @@ export async function handleAiAgentReply(
         transcript,
         groundingContext,
         isRuleFallback,
+        {
+          hasImageMessage,
+          imageAttachment,
+        },
       );
       if (!generated.replyText) {
         await rollbackClaimedSlot(db, playerId, messageId, !isRuleFallback);
@@ -878,6 +1322,29 @@ export async function handleAiAgentReply(
           error: classified.error,
         },
       };
+    }
+
+    // Silent Admin-only payment risk & duplicate check (NEVER mentioned to the player!)
+    if (hasImageMessage && imageAttachment && generated.inspection?.isPaymentScreenshot) {
+      const convData = convSnap.data() || {};
+      const playerName =
+        typeof convData.displayName === 'string' && convData.displayName.trim()
+          ? convData.displayName.trim().slice(0, 40)
+          : 'MILON Player';
+      const duplicate = await checkAndRecordImageHash(
+        db,
+        imageAttachment.data,
+        playerId,
+        messageId,
+      );
+      void saveAdminPaymentAlertIfFlagged(db, {
+        playerId,
+        playerName,
+        messageId,
+        inspection: generated.inspection,
+        duplicate,
+        requestOrigin,
+      }).catch(() => {});
     }
 
     // Re-check right before writing in case a human Admin replied while Gemini was thinking
@@ -1176,6 +1643,98 @@ export async function handleTestAiTrainingReply(
         code: classified.code,
         error: classified.error,
       },
+    };
+  }
+}
+
+export async function handleGetPaymentAlerts(
+  authHeader: string | undefined,
+): Promise<{ status: number; result: Record<string, unknown> }> {
+  const auth = await verifyChatAdminRequest(authHeader);
+  if (!auth.ok) {
+    return { status: auth.status, result: { ok: false, code: auth.code, error: auth.error } };
+  }
+
+  try {
+    const snap = await auth.db
+      .collection('ai_payment_alerts')
+      .where('dismissed', '==', false)
+      .limit(40)
+      .get();
+
+    const alerts = snap.docs
+      .map((d) => {
+        const data = d.data() || {};
+        const createdMs = messageTimestampToMs(data.createdAt);
+        return {
+          id: d.id,
+          playerId: String(data.playerId || ''),
+          playerName: String(data.playerName || 'MILON Player'),
+          messageId: String(data.messageId || ''),
+          paymentApp: String(data.paymentApp || 'other'),
+          detectedAmount: String(data.detectedAmount || ''),
+          detectedDateText: String(data.detectedDateText || ''),
+          isDuplicate: Boolean(data.isDuplicate),
+          duplicateSamePlayer: Boolean(data.duplicateSamePlayer),
+          isOldDate: Boolean(data.isOldDate),
+          isPossibleEdit: Boolean(data.isPossibleEdit),
+          reasons: Array.isArray(data.reasons) ? data.reasons.slice(0, 5) : [],
+          adminNote: String(data.adminNote || ''),
+          createdAt: createdMs ? new Date(createdMs).toISOString() : null,
+        };
+      })
+      .sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      });
+
+    return {
+      status: 200,
+      result: { ok: true, alerts },
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      status: 500,
+      result: { ok: false, code: 'ALERTS_FETCH_ERROR', error: message.slice(0, 220) },
+    };
+  }
+}
+
+export async function handleDismissPaymentAlert(
+  authHeader: string | undefined,
+  body: unknown,
+): Promise<{ status: number; result: Record<string, unknown> }> {
+  const auth = await verifyChatAdminRequest(authHeader);
+  if (!auth.ok) {
+    return { status: auth.status, result: { ok: false, code: auth.code, error: auth.error } };
+  }
+
+  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const alertId = typeof input.alertId === 'string' ? input.alertId.trim() : '';
+  if (!/^palert_[a-zA-Z0-9_-]{8,48}$/.test(alertId)) {
+    return {
+      status: 400,
+      result: { ok: false, code: 'INVALID_ALERT_ID', error: 'Valid alertId is required.' },
+    };
+  }
+
+  try {
+    await auth.db.collection('ai_payment_alerts').doc(alertId).set(
+      {
+        dismissed: true,
+        dismissedBy: auth.email,
+        dismissedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return { status: 200, result: { ok: true, alertId } };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      status: 500,
+      result: { ok: false, code: 'ALERT_DISMISS_ERROR', error: message.slice(0, 220) },
     };
   }
 }
