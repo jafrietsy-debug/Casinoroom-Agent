@@ -272,10 +272,10 @@ export default function App() {
               cleanupGestureFallback();
               void attemptAutoEnable(true);
             };
-            window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+            // Wait for the click bubble phase (not pointerdown) so button clicks like
+            // Live Chat always complete before any browser permission dialog opens.
             window.addEventListener('click', onFirstGesture, { once: true, passive: true });
             removeGestureFallback = () => {
-              window.removeEventListener('pointerdown', onFirstGesture);
               window.removeEventListener('click', onFirstGesture);
             };
           } else {
@@ -735,11 +735,17 @@ export default function App() {
 
   const handleOpenChat = useCallback(
     (platformContext?: string) => {
-      initializePlayerIdentity();
       if (platformContext) {
         setChatPlatformContext(platformContext);
       }
+      setInstallPopupForceOpen(false);
+      setBenefitsOpen(false);
       setChatOpen(true);
+      try {
+        initializePlayerIdentity();
+      } catch (err) {
+        console.warn('Could not initialize player identity while opening chat:', err);
+      }
     },
     [initializePlayerIdentity],
   );

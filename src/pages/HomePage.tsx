@@ -173,12 +173,12 @@ function PopularGameCard({
 
       {notice && <p className="text-[11px] text-[#FFD24A] leading-tight">{notice}</p>}
 
-      <div className="flex flex-col gap-1.5 pt-0.5">
+      <div className="relative z-10 flex flex-col gap-1.5 pt-0.5">
         <button
           type="button"
           onClick={handleLaunch}
           aria-label={`Open ${platform.name} Web or Download link`}
-          className="milon-btn-gold w-full min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap cursor-pointer"
+          className="milon-btn-gold w-full min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap cursor-pointer select-none touch-manipulation"
         >
           <ExternalLink className="w-3 h-3 shrink-0" />
           <span>Web / Download</span>
@@ -187,7 +187,7 @@ function PopularGameCard({
           type="button"
           onClick={() => onOpenChat(platform.name)}
           aria-label={`Open Live Chat for ${platform.name}`}
-          className="milon-btn-neon w-full min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer"
+          className="milon-btn-neon w-full min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer select-none touch-manipulation"
         >
           <MessageSquare className="w-3 h-3 shrink-0" />
           <span>Live Chat</span>

@@ -2,27 +2,33 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import { register } from 'node:module';
 import path from 'path';
-import {
-  getPushConfigurationStatusAsync,
-  handleAdminTestPush,
-  handleNotifyAdmin,
-  handleNotifyPlayer,
-} from './api/_lib/pushServer.ts';
-import {
-  handleClaimInstallBonus,
-  handleCreateCashoutRequest,
-  handleListPlayerCashouts,
-  handleRecordInstall,
-} from './api/_lib/hubServer.ts';
-import {
-  handleAiAgentReply,
-  handleDismissPaymentAlert,
-  handleGetAiTrainingConfig,
-  handleGetPaymentAlerts,
-  handleSaveAiTrainingConfig,
-  handleTestAiTrainingReply,
-} from './api/_lib/aiAgentServer.ts';
+
+const JS_TO_TS_RESOLVE_HOOK = `
+export async function resolve(specifier, context, nextResolve) {
+  try {
+    return await nextResolve(specifier, context);
+  } catch (err) {
+    if (
+      err &&
+      err.code === 'ERR_MODULE_NOT_FOUND' &&
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      specifier.endsWith('.js')
+    ) {
+      return nextResolve(specifier.slice(0, -3) + '.ts', context);
+    }
+    throw err;
+  }
+}
+`;
+
+let resolverRegistered = false;
+function ensureJsToTsResolver() {
+  if (resolverRegistered) return;
+  resolverRegistered = true;
+  register(`data:text/javascript;base64,${Buffer.from(JS_TO_TS_RESOLVE_HOOK).toString('base64')}`);
+}
 
 function injectAdminHeadLinks(html: string): string {
   return html
@@ -32,6 +38,35 @@ function injectAdminHeadLinks(html: string): string {
 }
 
 async function startServer() {
+  ensureJsToTsResolver();
+
+  const [
+    {
+      getPushConfigurationStatusAsync,
+      handleAdminTestPush,
+      handleNotifyAdmin,
+      handleNotifyPlayer,
+    },
+    {
+      handleClaimInstallBonus,
+      handleCreateCashoutRequest,
+      handleListPlayerCashouts,
+      handleRecordInstall,
+    },
+    {
+      handleAiAgentReply,
+      handleDismissPaymentAlert,
+      handleGetAiTrainingConfig,
+      handleGetPaymentAlerts,
+      handleSaveAiTrainingConfig,
+      handleTestAiTrainingReply,
+    },
+  ] = await Promise.all([
+    import('./api/_lib/pushServer.ts'),
+    import('./api/_lib/hubServer.ts'),
+    import('./api/_lib/aiAgentServer.ts'),
+  ]);
+
   const app = express();
   const httpServer = http.createServer(app);
   const port = Number(process.env.PORT) || 3000;

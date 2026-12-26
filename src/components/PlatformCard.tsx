@@ -159,11 +159,11 @@ export function PlatformCard({ platform, onOpenChat }: PlatformCardProps) {
         )}
 
         {/* Strictly TWO glowing buttons under each game logo */}
-        <div className="flex flex-col gap-1.5 sm:gap-2">
+        <div className="relative z-10 flex flex-col gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={handleExternalLaunch}
-            className="milon-btn-gold w-full min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            className="milon-btn-gold w-full min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer select-none touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <ExternalLink className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span>Web / Download</span>
@@ -172,7 +172,7 @@ export function PlatformCard({ platform, onOpenChat }: PlatformCardProps) {
           <button
             type="button"
             onClick={() => onOpenChat(platform.name)}
-            className="milon-btn-neon w-full min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD24A]"
+            className="milon-btn-neon w-full min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer select-none touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD24A]"
           >
             <MessageSquare className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span>Live Chat</span>
