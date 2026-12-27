@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
+  CreditCard,
+  Image as ImageIcon,
   Loader2,
   Plus,
   RotateCcw,
@@ -9,6 +11,8 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -16,12 +20,112 @@ import {
   saveAiTrainingConfig,
   testAiTrainingReply,
   type AiModelOption,
+  type AiPaymentMethod,
+  type AiPaymentMethodId,
   type AiReplyScope,
   type AiRuleMode,
   type AiTrainingConfig,
   type AiTrainingRule,
   type AiTrainingTestResult,
 } from '../services/aiTrainingService';
+import {
+  resolveAttachmentDataUrl,
+  uploadChatAttachment,
+} from '../services/attachmentService';
+
+const DEFAULT_SCREENSHOT_REMINDER =
+  'After sending your payment, please make sure to send the payment screenshot here so our team can verify and load your account right away.';
+
+const PAYMENT_METHOD_META: Array<{
+  id: AiPaymentMethodId;
+  label: string;
+  tagLabel: string;
+  tagPlaceholder: string;
+  emailPlaceholder: string;
+  linkPlaceholder: string;
+  testExample: string;
+}> = [
+  {
+    id: 'chime',
+    label: 'Chime',
+    tagLabel: 'Chime Tag / Sign',
+    tagPlaceholder: 'e.g. $YourChimeSign or Full Name',
+    emailPlaceholder: 'e.g. chime@yourdomain.com',
+    linkPlaceholder: 'e.g. https://member.chime.com/pay/...',
+    testExample: 'I need chime for deposit',
+  },
+  {
+    id: 'cashapp',
+    label: 'Cash App',
+    tagLabel: 'Cash Tag',
+    tagPlaceholder: 'e.g. $YourCashTag',
+    emailPlaceholder: 'Optional Cash App email',
+    linkPlaceholder: 'e.g. https://cash.app/$YourCashTag',
+    testExample: 'send me cashapp please',
+  },
+  {
+    id: 'paypal',
+    label: 'PayPal',
+    tagLabel: 'PayPal Tag / Handle',
+    tagPlaceholder: 'e.g. @YourPayPalHandle',
+    emailPlaceholder: 'e.g. paypal@yourdomain.com',
+    linkPlaceholder: 'e.g. https://paypal.me/YourName',
+    testExample: 'can I pay with paypal',
+  },
+  {
+    id: 'venmo',
+    label: 'Venmo',
+    tagLabel: 'Venmo Handle',
+    tagPlaceholder: 'e.g. @YourVenmo',
+    emailPlaceholder: 'Optional Venmo email',
+    linkPlaceholder: 'e.g. https://venmo.com/u/YourVenmo',
+    testExample: 'give me venmo',
+  },
+  {
+    id: 'stripe',
+    label: 'Stripe',
+    tagLabel: 'Stripe Note / Label',
+    tagPlaceholder: 'Optional label or card instruction',
+    emailPlaceholder: 'Optional billing / support email',
+    linkPlaceholder: 'e.g. https://buy.stripe.com/...',
+    testExample: 'I want to deposit via stripe',
+  },
+  {
+    id: 'btc',
+    label: 'BTC (Bitcoin)',
+    tagLabel: 'BTC Wallet Address',
+    tagPlaceholder: 'e.g. bc1q...',
+    emailPlaceholder: 'Optional (leave blank if not used)',
+    linkPlaceholder: 'Optional payment link',
+    testExample: 'send btc address',
+  },
+];
+
+const DEFAULT_PAYMENT_METHODS: AiPaymentMethod[] = PAYMENT_METHOD_META.map((m) => ({
+  id: m.id,
+  label: m.label,
+  enabled: false,
+  tagOrAddress: '',
+  email: '',
+  paymentLink: '',
+  message: DEFAULT_SCREENSHOT_REMINDER,
+  imageAttachmentId: '',
+  imageUrl: '',
+  imageName: '',
+  imageMime: '',
+  imageSize: 0,
+}));
+
+function isPaymentMethodReady(method: AiPaymentMethod): boolean {
+  return Boolean(
+    method.enabled &&
+      (method.tagOrAddress.trim() ||
+        method.email.trim() ||
+        method.paymentLink.trim() ||
+        method.imageAttachmentId.trim() ||
+        method.imageUrl.trim()),
+  );
+}
 
 const DEFAULT_CONFIG: AiTrainingConfig = {
   enabled: true,
@@ -37,6 +141,7 @@ const DEFAULT_CONFIG: AiTrainingConfig = {
   handoffMessage:
     'A live human Admin support agent will take over from here and reply to you shortly.',
   rules: [],
+  paymentMethods: DEFAULT_PAYMENT_METHODS.map((m) => ({ ...m })),
 };
 
 const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
@@ -88,18 +193,47 @@ export function AdminAiAgentTab() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
 
+  // Payment methods UI state
+  const [activePaymentId, setActivePaymentId] = useState<AiPaymentMethodId>('chime');
+  const [uploadingPaymentId, setUploadingPaymentId] = useState<AiPaymentMethodId | null>(null);
+  const [paymentUploadError, setPaymentUploadError] = useState<string | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const [testPreviewUrl, setTestPreviewUrl] = useState<string | null>(null);
+
   // Live training simulator state
   const [testInput, setTestInput] = useState('');
   const [testReplySlot, setTestReplySlot] = useState<number>(1);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AiTrainingTestResult | null>(null);
 
+  const normalizePaymentMethods = (raw?: AiPaymentMethod[]): AiPaymentMethod[] => {
+    const byId = new Map<string, AiPaymentMethod>();
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+    }
+    return DEFAULT_PAYMENT_METHODS.map((def) => {
+      const existing = byId.get(def.id);
+      return existing
+        ? {
+            ...def,
+            ...existing,
+            message: existing.message || def.message,
+          }
+        : { ...def };
+    });
+  };
+
   const loadConfig = async () => {
     setLoading(true);
     setLoadError(null);
     try {
       const res = await fetchAiTrainingConfig();
-      setConfig(res.config);
+      setConfig({
+        ...res.config,
+        paymentMethods: normalizePaymentMethods(res.config.paymentMethods),
+      });
       setGeminiConfigured(res.geminiConfigured);
       setDirty(false);
     } catch (err) {
@@ -113,11 +247,103 @@ export function AdminAiAgentTab() {
     void loadConfig();
   }, []);
 
+  // Resolve previews for pre-uploaded payment method QR/screener images
+  const activePayment =
+    config.paymentMethods.find((m) => m.id === activePaymentId) ||
+    DEFAULT_PAYMENT_METHODS[0];
+
+  useEffect(() => {
+    const key = activePayment.imageAttachmentId || activePayment.imageUrl;
+    if (!key) return;
+    if (activePayment.imageUrl) {
+      setPreviewUrls((prev) =>
+        prev[activePayment.id] === activePayment.imageUrl
+          ? prev
+          : { ...prev, [activePayment.id]: activePayment.imageUrl },
+      );
+      return;
+    }
+    let active = true;
+    resolveAttachmentDataUrl(activePayment.imageAttachmentId, activePayment.imageUrl).then(
+      (url) => {
+        if (!active || !url) return;
+        setPreviewUrls((prev) => ({ ...prev, [activePayment.id]: url }));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [activePayment.id, activePayment.imageAttachmentId, activePayment.imageUrl]);
+
   const updateConfig = (patch: Partial<AiTrainingConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
     setDirty(true);
     setSaveNotice(null);
     setSaveError(null);
+  };
+
+  const updatePaymentMethod = (
+    id: AiPaymentMethodId,
+    patch: Partial<AiPaymentMethod>,
+  ) => {
+    setConfig((prev) => ({
+      ...prev,
+      paymentMethods: normalizePaymentMethods(prev.paymentMethods).map((m) =>
+        m.id === id ? { ...m, ...patch } : m,
+      ),
+    }));
+    setDirty(true);
+    setSaveNotice(null);
+    setSaveError(null);
+  };
+
+  const handleUploadPaymentImage = async (id: AiPaymentMethodId, file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setPaymentUploadError('Please choose a valid image file (PNG, JPG, WEBP, or GIF).');
+      return;
+    }
+    setUploadingPaymentId(id);
+    setPaymentUploadError(null);
+    try {
+      const uploaded = await uploadChatAttachment(file, 'admin_ai_payment', 'admin');
+      updatePaymentMethod(id, {
+        imageAttachmentId: uploaded.attachmentId,
+        imageUrl: uploaded.attachmentUrl,
+        imageName: uploaded.attachmentName,
+        imageMime: uploaded.attachmentMime,
+        imageSize: uploaded.attachmentSize,
+      });
+      if (uploaded.attachmentUrl) {
+        setPreviewUrls((prev) => ({ ...prev, [id]: uploaded.attachmentUrl }));
+      } else {
+        const resolved = await resolveAttachmentDataUrl(uploaded.attachmentId, '');
+        if (resolved) {
+          setPreviewUrls((prev) => ({ ...prev, [id]: resolved }));
+        }
+      }
+    } catch (err) {
+      setPaymentUploadError(
+        err instanceof Error ? err.message : 'Failed to upload payment image.',
+      );
+    } finally {
+      setUploadingPaymentId(null);
+    }
+  };
+
+  const handleRemovePaymentImage = (id: AiPaymentMethodId) => {
+    updatePaymentMethod(id, {
+      imageAttachmentId: '',
+      imageUrl: '',
+      imageName: '',
+      imageMime: '',
+      imageSize: 0,
+    });
+    setPreviewUrls((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setPaymentUploadError(null);
   };
 
   const updateRule = (id: string, patch: Partial<AiTrainingRule>) => {
@@ -161,9 +387,12 @@ export function AdminAiAgentTab() {
     setSaveError(null);
     try {
       const saved = await saveAiTrainingConfig(config);
-      setConfig(saved);
+      setConfig({
+        ...saved,
+        paymentMethods: normalizePaymentMethods(saved.paymentMethods),
+      });
       setDirty(false);
-      setSaveNotice('AI Agent training saved and active immediately.');
+      setSaveNotice('AI Agent training & payment methods saved and active immediately.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save AI training.');
     } finally {
@@ -171,14 +400,22 @@ export function AdminAiAgentTab() {
     }
   };
 
-  const handleRunTest = async () => {
-    const sample = testInput.trim();
+  const handleRunTest = async (overrideMessage?: string) => {
+    const sample = (overrideMessage ?? testInput).trim();
     if (!sample) return;
+    if (overrideMessage !== undefined) setTestInput(overrideMessage);
     setTesting(true);
     setTestResult(null);
+    setTestPreviewUrl(null);
     try {
       const res = await testAiTrainingReply(sample, config, testReplySlot);
       setTestResult(res);
+      if (res.attachmentUrl) {
+        setTestPreviewUrl(res.attachmentUrl);
+      } else if (res.attachmentId) {
+        const resolved = await resolveAttachmentDataUrl(res.attachmentId, '');
+        if (resolved) setTestPreviewUrl(resolved);
+      }
     } catch (err) {
       setTestResult({
         ok: false,
@@ -429,8 +666,284 @@ export function AdminAiAgentTab() {
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Left: Instructions + Training Rules */}
+        {/* Left: Payment Methods + Instructions + Training Rules */}
         <div className="xl:col-span-2 space-y-6">
+          {/* Instant Deposit Payment Methods */}
+          {(() => {
+            const activeMeta =
+              PAYMENT_METHOD_META.find((m) => m.id === activePaymentId) ||
+              PAYMENT_METHOD_META[0];
+            const readyCount = config.paymentMethods.filter(isPaymentMethodReady).length;
+            const activeReady = isPaymentMethodReady(activePayment);
+            const activePreview =
+              previewUrls[activePayment.id] || activePayment.imageUrl || '';
+
+            return (
+              <div className="milon-glass rounded-2xl p-5 space-y-4 border border-[#FFD24A]/25">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-[#FFD24A]" />
+                      <span>
+                        Payment Methods — Instant Deposit Auto-Send ({readyCount}/6 Ready)
+                      </span>
+                    </h3>
+                    <p className="text-xs text-[#A5A0BD] mt-0.5">
+                      Pre-upload your QR/screener image, link, tag, email, and message. When a player asks for any enabled method (e.g. Chime, Cash App, PayPal, Venmo, Stripe, BTC), the AI sends it immediately with a screenshot reminder.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Method Selector Tabs */}
+                <div className="flex flex-wrap gap-2">
+                  {PAYMENT_METHOD_META.map((meta) => {
+                    const method =
+                      config.paymentMethods.find((m) => m.id === meta.id) ||
+                      DEFAULT_PAYMENT_METHODS.find((m) => m.id === meta.id)!;
+                    const isActive = activePaymentId === meta.id;
+                    const ready = isPaymentMethodReady(method);
+                    return (
+                      <button
+                        key={meta.id}
+                        type="button"
+                        onClick={() => {
+                          setActivePaymentId(meta.id);
+                          setPaymentUploadError(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#FFD24A] bg-[#FFD24A]/18 text-[#FFD24A]'
+                            : 'border-white/12 bg-[#0D0B18]/80 text-[#D6D2E6] hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            ready
+                              ? 'bg-emerald-400'
+                              : method.enabled
+                                ? 'bg-amber-400'
+                                : 'bg-[#64748B]'
+                          }`}
+                        />
+                        <span>{meta.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Method Form */}
+                <div className="rounded-xl border border-white/12 bg-[#0D0B18]/85 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-white">{activeMeta.label}</p>
+                      <p className="text-[11px] text-[#A5A0BD]">
+                        {activeReady
+                          ? 'Active — will auto-send immediately when a player asks for it.'
+                          : activePayment.enabled
+                            ? 'Turned ON, but add at least a Tag, Email, Link, or Image so it can send.'
+                            : 'Turned OFF — save details and switch ON when ready.'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleRunTest(activeMeta.testExample)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#FFD24A]/30 bg-[#FFD24A]/10 text-[11px] font-semibold text-[#FFD24A] hover:bg-[#FFD24A]/20 transition-colors cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>Preview</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updatePaymentMethod(activePayment.id, {
+                            enabled: !activePayment.enabled,
+                          })
+                        }
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          activePayment.enabled
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                            : 'bg-white/10 text-[#B8B4CC] border border-white/15'
+                        }`}
+                      >
+                        {activePayment.enabled ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
+                        {activeMeta.tagLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={activePayment.tagOrAddress}
+                        onChange={(e) =>
+                          updatePaymentMethod(activePayment.id, {
+                            tagOrAddress: e.target.value,
+                          })
+                        }
+                        maxLength={180}
+                        placeholder={activeMeta.tagPlaceholder}
+                        className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
+                        Email
+                      </label>
+                      <input
+                        type="email"
+                        value={activePayment.email}
+                        onChange={(e) =>
+                          updatePaymentMethod(activePayment.id, {
+                            email: e.target.value,
+                          })
+                        }
+                        maxLength={180}
+                        placeholder={activeMeta.emailPlaceholder}
+                        className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
+                      Payment Link (Optional URL)
+                    </label>
+                    <input
+                      type="url"
+                      value={activePayment.paymentLink}
+                      onChange={(e) =>
+                        updatePaymentMethod(activePayment.id, {
+                          paymentLink: e.target.value,
+                        })
+                      }
+                      maxLength={1000}
+                      placeholder={activeMeta.linkPlaceholder}
+                      className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60"
+                    />
+                  </div>
+
+                  {/* QR / Screener Image Upload + URL */}
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-semibold text-[#C4C0D8]">
+                      QR / Screener Image (Sent with the payment details)
+                    </label>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#FFD24A]/35 bg-[#FFD24A]/10 text-xs font-semibold text-[#FFD24A] hover:bg-[#FFD24A]/20 transition-colors cursor-pointer shrink-0">
+                        {uploadingPaymentId === activePayment.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {uploadingPaymentId === activePayment.id
+                            ? 'Uploading...'
+                            : 'Upload Image'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={uploadingPaymentId === activePayment.id}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (file) {
+                              void handleUploadPaymentImage(activePayment.id, file);
+                            }
+                          }}
+                        />
+                      </label>
+
+                      <input
+                        type="url"
+                        value={activePayment.imageUrl}
+                        onChange={(e) =>
+                          updatePaymentMethod(activePayment.id, {
+                            imageUrl: e.target.value,
+                            imageAttachmentId: e.target.value.trim()
+                              ? ''
+                              : activePayment.imageAttachmentId,
+                            imageMime: e.target.value.trim()
+                              ? 'image/png'
+                              : activePayment.imageMime,
+                          })
+                        }
+                        maxLength={2000}
+                        placeholder="Or paste an https:// image URL"
+                        className="flex-1 rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60"
+                      />
+                    </div>
+
+                    {paymentUploadError && (
+                      <p className="text-[11px] text-red-300">{paymentUploadError}</p>
+                    )}
+
+                    {(activePayment.imageAttachmentId || activePayment.imageUrl) && (
+                      <div className="flex items-center gap-3 p-2.5 rounded-xl border border-white/10 bg-black/30">
+                        {activePreview ? (
+                          <img
+                            src={activePreview}
+                            alt={`${activeMeta.label} payment preview`}
+                            referrerPolicy="no-referrer"
+                            className="w-16 h-16 rounded-lg object-cover border border-white/10 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-16 h-16 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                            <ImageIcon className="w-5 h-5 text-[#8C8FA3]" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {activePayment.imageName || `${activeMeta.label} QR / Screener`}
+                          </p>
+                          <p className="text-[11px] text-emerald-300">
+                            Ready to attach automatically in Live Chat
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePaymentImage(activePayment.id)}
+                          aria-label="Remove payment image"
+                          className="p-1.5 rounded-lg text-[#B8B4CC] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
+                      Message Sent With Payment Details
+                    </label>
+                    <textarea
+                      value={activePayment.message}
+                      onChange={(e) =>
+                        updatePaymentMethod(activePayment.id, {
+                          message: e.target.value,
+                        })
+                      }
+                      rows={2}
+                      maxLength={1200}
+                      placeholder={DEFAULT_SCREENSHOT_REMINDER}
+                      className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-[#FFD24A]/60 resize-y"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-[#9E99B5]">
+                  Remember to click <strong className="text-[#FFD24A]">Save Training</strong> at the top after updating payment methods so changes go live immediately.
+                </p>
+              </div>
+            );
+          })()}
+
           {/* General Instructions */}
           <div className="milon-glass rounded-2xl p-5 space-y-4">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -678,7 +1191,12 @@ export function AdminAiAgentTab() {
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="font-bold text-[#FFD24A] inline-flex items-center gap-1">
-                        {testResult.mode === 'instant' ? (
+                        {testResult.mode === 'payment_method' ? (
+                          <>
+                            <CreditCard className="w-3 h-3" />
+                            Payment Method
+                          </>
+                        ) : testResult.mode === 'instant' ? (
                           <>
                             <Zap className="w-3 h-3" />
                             Instant Rule
@@ -698,10 +1216,18 @@ export function AdminAiAgentTab() {
                     </div>
                     {testResult.matchedRuleTitle && (
                       <p className="text-[11px] text-emerald-300">
-                        Matched rule: {testResult.matchedRuleTitle}
+                        Matched: {testResult.matchedRuleTitle}
                       </p>
                     )}
-                    <p className="text-xs text-[#F4F2FA] whitespace-pre-wrap leading-relaxed">
+                    {testPreviewUrl && (
+                      <img
+                        src={testPreviewUrl}
+                        alt={testResult.attachmentName || 'Payment image preview'}
+                        referrerPolicy="no-referrer"
+                        className="max-h-44 w-full rounded-lg object-cover border border-white/10"
+                      />
+                    )}
+                    <p className="text-xs text-[#F4F2FA] whitespace-pre-wrap leading-relaxed break-words">
                       {testResult.reply}
                     </p>
                   </>

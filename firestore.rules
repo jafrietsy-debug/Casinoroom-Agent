@@ -526,6 +526,7 @@ service cloud.firestore {
             incoming().uploaderRole == 'admin'
             && (
               (incoming().playerId == 'admin_platform' && hasAdminPermission('managePlatforms'))
+              || (incoming().playerId == 'admin_ai_payment' && hasAdminPermission('manageChat'))
               || (isPlayerToken(incoming().playerId) && hasAdminPermission('manageChat'))
             )
           )

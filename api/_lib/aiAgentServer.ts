@@ -27,6 +27,84 @@ const DEFAULT_RULE_FALLBACK_DELAY_SECONDS = 6;
 export type AiModelOption = typeof DEFAULT_FAST_MODEL | typeof SMART_MODEL;
 export type AiRuleMode = 'instant' | 'ai';
 export type AiReplyScope = 'all' | 'new_only';
+export type AiPaymentMethodId = 'chime' | 'cashapp' | 'paypal' | 'venmo' | 'stripe' | 'btc';
+
+export interface AiPaymentMethod {
+  id: AiPaymentMethodId;
+  label: string;
+  enabled: boolean;
+  tagOrAddress: string;
+  email: string;
+  paymentLink: string;
+  message: string;
+  imageAttachmentId: string;
+  imageUrl: string;
+  imageName: string;
+  imageMime: string;
+  imageSize: number;
+}
+
+export const DEFAULT_PAYMENT_SCREENSHOT_REMINDER =
+  'After sending your payment, please make sure to send the payment screenshot here so our team can verify and load your account right away.';
+
+const PAYMENT_METHOD_DEFINITIONS: Array<{
+  id: AiPaymentMethodId;
+  label: string;
+  tagLabel: string;
+  pattern: RegExp;
+}> = [
+  {
+    id: 'chime',
+    label: 'Chime',
+    tagLabel: 'Chime Tag / Sign',
+    pattern: /\b(chime|chimesign)\b/i,
+  },
+  {
+    id: 'cashapp',
+    label: 'Cash App',
+    tagLabel: 'Cash Tag',
+    pattern: /\b(cash\s*app|cashtag|cash\s*tag)\b/i,
+  },
+  {
+    id: 'paypal',
+    label: 'PayPal',
+    tagLabel: 'PayPal Tag / Handle',
+    pattern: /\b(pay\s*pal)\b/i,
+  },
+  {
+    id: 'venmo',
+    label: 'Venmo',
+    tagLabel: 'Venmo Handle',
+    pattern: /\bvenmo\b/i,
+  },
+  {
+    id: 'stripe',
+    label: 'Stripe',
+    tagLabel: 'Stripe Info',
+    pattern: /\b(stripe|credit\s*card|debit\s*card)\b/i,
+  },
+  {
+    id: 'btc',
+    label: 'BTC (Bitcoin)',
+    tagLabel: 'BTC Wallet Address',
+    pattern: /\b(btc|bitcoin)\b/i,
+  },
+];
+
+export const DEFAULT_AI_PAYMENT_METHODS: AiPaymentMethod[] = PAYMENT_METHOD_DEFINITIONS.map((def) => ({
+  id: def.id,
+  label: def.label,
+  enabled: false,
+  tagOrAddress: '',
+  email: '',
+  paymentLink: '',
+  message: DEFAULT_PAYMENT_SCREENSHOT_REMINDER,
+  imageAttachmentId: '',
+  imageUrl: '',
+  imageName: '',
+  imageMime: '',
+  imageSize: 0,
+}));
 
 export interface AiTrainingRule {
   id: string;
@@ -49,6 +127,7 @@ export interface AiTrainingConfig {
   customInstructions: string;
   handoffMessage: string;
   rules: AiTrainingRule[];
+  paymentMethods: AiPaymentMethod[];
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -67,6 +146,7 @@ export const DEFAULT_AI_TRAINING_CONFIG: AiTrainingConfig = {
   handoffMessage:
     'A live human Admin support agent will take over from here and reply to you shortly.',
   rules: [],
+  paymentMethods: DEFAULT_AI_PAYMENT_METHODS.map((m) => ({ ...m })),
 };
 
 export interface AiReplyResult {
@@ -76,8 +156,9 @@ export interface AiReplyResult {
   reason?: string;
   replyNumber?: number;
   messageId?: string;
-  replyMode?: 'instant' | 'ai';
+  replyMode?: 'instant' | 'ai' | 'payment_method';
   matchedRuleTitle?: string;
+  paymentMethodId?: AiPaymentMethodId;
   latencyMs?: number;
   code?: string;
   error?: string;
@@ -145,6 +226,165 @@ function sanitizeTrainingRule(raw: unknown, index: number): AiTrainingRule | nul
   };
 }
 
+function sanitizeSafeHttpUrl(raw: unknown, maxLen = 1000): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function sanitizePaymentMethods(raw: unknown): AiPaymentMethod[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : '';
+    if (id) byId.set(id, obj);
+  }
+
+  return PAYMENT_METHOD_DEFINITIONS.map((def) => {
+    const src = byId.get(def.id) || {};
+    const rawAttId = typeof src.imageAttachmentId === 'string' ? src.imageAttachmentId.trim() : '';
+    const imageAttachmentId = /^att_[a-zA-Z0-9]{10,64}$/.test(rawAttId) ? rawAttId : '';
+    const imageUrl = sanitizeSafeHttpUrl(src.imageUrl, 2000);
+    const rawMime = typeof src.imageMime === 'string' ? src.imageMime.trim().toLowerCase() : '';
+    const imageMime =
+      rawMime.startsWith('image/') && rawMime.length <= 120
+        ? rawMime
+        : imageAttachmentId || imageUrl
+          ? 'image/png'
+          : '';
+    const rawSize = Number(src.imageSize);
+    const imageSize =
+      Number.isFinite(rawSize) && rawSize >= 0 && rawSize <= 5_242_880
+        ? Math.round(rawSize)
+        : 0;
+    const rawMsg =
+      typeof src.message === 'string'
+        ? src.message.trim().slice(0, 1200)
+        : DEFAULT_PAYMENT_SCREENSHOT_REMINDER;
+
+    return {
+      id: def.id,
+      label: def.label,
+      enabled: src.enabled === true,
+      tagOrAddress:
+        typeof src.tagOrAddress === 'string' ? src.tagOrAddress.trim().slice(0, 180) : '',
+      email: typeof src.email === 'string' ? src.email.trim().slice(0, 180) : '',
+      paymentLink: sanitizeSafeHttpUrl(src.paymentLink, 1000),
+      message: rawMsg || DEFAULT_PAYMENT_SCREENSHOT_REMINDER,
+      imageAttachmentId,
+      imageUrl,
+      imageName:
+        typeof src.imageName === 'string'
+          ? src.imageName.trim().slice(0, 200)
+          : imageAttachmentId || imageUrl
+            ? `${def.id}-payment.png`
+            : '',
+      imageMime,
+      imageSize,
+    };
+  });
+}
+
+function isPaymentMethodConfigured(method: AiPaymentMethod): boolean {
+  return Boolean(
+    method.enabled &&
+      (method.tagOrAddress ||
+        method.email ||
+        method.paymentLink ||
+        method.imageAttachmentId ||
+        method.imageUrl),
+  );
+}
+
+const CASHOUT_INTENT_REGEX = /\b(cash\s*out|cashout|withdraw|withdrawal|redeem|payout)\b/i;
+const ALREADY_PAID_INTENT_REGEX =
+  /\b(already\s+paid|already\s+sent|i\s+paid|i\s+sent|just\s+paid|just\s+sent|payment\s+sent|payment\s+done|sent\s+it|paid\s+via|sent\s+via|paid\s+on|sent\s+on)\b/i;
+
+interface PaymentMethodReplyMatch {
+  methodId: AiPaymentMethodId;
+  configured: boolean;
+  text: string;
+  attachment?: {
+    messageType: 'image';
+    attachmentId: string;
+    attachmentUrl: string;
+    attachmentName: string;
+    attachmentMime: string;
+    attachmentSize: number;
+  };
+}
+
+function matchPaymentMethodRequest(
+  messageText: string,
+  paymentMethods: AiPaymentMethod[],
+): PaymentMethodReplyMatch | null {
+  const trimmed = messageText.trim();
+  if (!trimmed) return null;
+  // Never reply with deposit info when the player is asking for a withdrawal or confirming payment already sent
+  if (CASHOUT_INTENT_REGEX.test(trimmed)) return null;
+  if (ALREADY_PAID_INTENT_REGEX.test(trimmed)) return null;
+
+  const matchedDef = PAYMENT_METHOD_DEFINITIONS.find((def) => def.pattern.test(trimmed));
+  if (!matchedDef) return null;
+
+  const method = paymentMethods.find((m) => m.id === matchedDef.id);
+  if (!method || !isPaymentMethodConfigured(method)) {
+    const enabledNames = paymentMethods
+      .filter((m) => isPaymentMethodConfigured(m))
+      .map((m) => m.label);
+    const fallbackText =
+      enabledNames.length > 0
+        ? `${matchedDef.label} details are not available for instant send right now. You can deposit instantly using: ${enabledNames.join(', ')} — just tell me which one you prefer, or our live Admin team will send ${matchedDef.label} shortly.`
+        : `Our live Admin team will send you the ${matchedDef.label} deposit details shortly. After sending your payment, please make sure to send the payment screenshot here!`;
+    return {
+      methodId: matchedDef.id,
+      configured: false,
+      text: fallbackText,
+    };
+  }
+
+  const lines: string[] = [`${method.label} Deposit Details:`];
+  if (method.tagOrAddress) {
+    lines.push(`${matchedDef.tagLabel}: ${method.tagOrAddress}`);
+  }
+  if (method.email) {
+    lines.push(`Email: ${method.email}`);
+  }
+  if (method.paymentLink) {
+    lines.push(`Payment Link: ${method.paymentLink}`);
+  }
+  lines.push('');
+  lines.push(method.message.trim() || DEFAULT_PAYMENT_SCREENSHOT_REMINDER);
+
+  const hasImage = Boolean(method.imageAttachmentId || method.imageUrl);
+  return {
+    methodId: method.id,
+    configured: true,
+    text: lines.join('\n').slice(0, 2000),
+    attachment: hasImage
+      ? {
+          messageType: 'image',
+          attachmentId: method.imageAttachmentId,
+          attachmentUrl: method.imageUrl,
+          attachmentName: method.imageName || `${method.id}-payment.png`,
+          attachmentMime: method.imageMime || 'image/png',
+          attachmentSize: method.imageSize || 0,
+        }
+      : undefined,
+  };
+}
+
 export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const rawMax = Number(obj.maxReplies);
@@ -172,6 +412,8 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
     if (clean) rules.push(clean);
   }
 
+  const paymentMethods = sanitizePaymentMethods(obj.paymentMethods);
+
   const replyScope: AiReplyScope = obj.replyScope === 'new_only' ? 'new_only' : 'all';
   const rawPause = Number(obj.adminPauseMinutes);
   const adminPauseMinutes = Number.isFinite(rawPause)
@@ -196,6 +438,7 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
     customInstructions,
     handoffMessage,
     rules,
+    paymentMethods,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
     updatedBy: typeof obj.updatedBy === 'string' ? obj.updatedBy : undefined,
   };
@@ -568,6 +811,15 @@ function buildSystemInstruction(
 
   if (groundingContext) {
     parts.push(`Verified MILON Gaming Hub facts:\n${groundingContext}`);
+  }
+
+  const enabledDepositMethods = config.paymentMethods
+    .filter((m) => isPaymentMethodConfigured(m))
+    .map((m) => m.label);
+  if (enabledDepositMethods.length > 0) {
+    parts.push(
+      `Instant Deposit Payment Methods configured by Admin: ${enabledDepositMethods.join(', ')}. If the player asks generally how to deposit or what payment methods are available, list these options and ask which one they want so their details can be sent immediately. NEVER invent any tag, email, wallet address, or link.`,
+    );
   }
 
   if (isRuleFallback) {
@@ -1102,6 +1354,90 @@ export async function handleAiAgentReply(
 
     const latestPlayerText =
       typeof msgData.text === 'string' ? msgData.text.trim() : '';
+    const hasImageMessage = isImageMessageData(msgData);
+
+    // Direct instant payment-method delivery (no waiting for Admin or AI cap)
+    if (!hasImageMessage) {
+      const paymentMatch = matchPaymentMethodRequest(latestPlayerText, config.paymentMethods);
+      if (paymentMatch) {
+        const stateRef = db.collection('ai_agent_state').doc(playerId);
+        const claimedPayment = await db.runTransaction<boolean>(async (tx) => {
+          const snap = await tx.get(stateRef);
+          const data = (snap.exists ? snap.data() || {} : {}) as AiAgentStateDoc;
+          const handled = Array.isArray(data.handledMessageIds) ? data.handledMessageIds : [];
+          if (handled.includes(messageId)) return false;
+          tx.set(
+            stateRef,
+            {
+              playerId,
+              handledMessageIds: [...handled, messageId].slice(-20),
+              lastReplyAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+          return true;
+        });
+
+        if (!claimedPayment) {
+          return {
+            status: 200,
+            result: { ok: true, skipped: true, reason: 'ALREADY_HANDLED' },
+          };
+        }
+
+        const aiMsgId = `ai_${crypto.randomBytes(8).toString('hex')}`;
+        const aiMsgRef = convRef.collection('messages').doc(aiMsgId);
+        const preview = paymentMatch.text.replace(/\s+/g, ' ').slice(0, 160);
+        const att = paymentMatch.attachment;
+
+        const batch = db.batch();
+        batch.set(aiMsgRef, {
+          id: aiMsgId,
+          playerId,
+          sender: 'admin',
+          text: paymentMatch.text,
+          messageType: att ? 'image' : 'text',
+          attachmentId: att?.attachmentId || '',
+          attachmentUrl: att?.attachmentUrl || '',
+          attachmentName: att?.attachmentName || '',
+          attachmentMime: att?.attachmentMime || '',
+          attachmentSize: att?.attachmentSize || 0,
+          platformContext: AI_AGENT_CONTEXT,
+          isPinned: false,
+          pinnedAt: null,
+          pinnedBy: null,
+          isEdited: false,
+          editedAt: null,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        batch.update(convRef, {
+          lastMessagePreview: preview,
+          lastMessageAt: FieldValue.serverTimestamp(),
+          lastMessageSender: 'admin',
+          unreadByPlayer: FieldValue.increment(1),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        await batch.commit();
+
+        void dispatchPlayerPushForServerMessage(playerId, aiMsgId, requestOrigin).catch(() => {});
+
+        return {
+          status: 200,
+          result: {
+            ok: true,
+            replied: true,
+            messageId: aiMsgId,
+            replyMode: 'payment_method',
+            paymentMethodId: paymentMatch.methodId,
+            matchedRuleTitle: paymentMatch.configured
+              ? `Payment Method: ${paymentMatch.methodId.toUpperCase()}`
+              : `Payment Method Unavailable: ${paymentMatch.methodId.toUpperCase()}`,
+            latencyMs: Date.now() - startedAt,
+          },
+        };
+      }
+    }
 
     // Check if the player's message matches any enabled training rule (instant or AI guidance)
     const matchedAnyRule = matchKeywordRule(latestPlayerText, config.rules);
@@ -1132,7 +1468,6 @@ export async function handleAiAgentReply(
       };
     }
 
-    const hasImageMessage = isImageMessageData(msgData);
     const ai = getGeminiClient();
     if ((hasImageMessage || !instantCandidate) && !ai) {
       return {
@@ -1538,6 +1873,7 @@ export async function handleSaveAiTrainingConfig(
         customInstructions: clean.customInstructions,
         handoffMessage: clean.handoffMessage,
         rules: clean.rules,
+        paymentMethods: clean.paymentMethods,
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: auth.email,
       });
@@ -1599,6 +1935,28 @@ export async function handleTestAiTrainingReply(
     ? Math.min(config.maxReplies, Math.max(1, Math.round(replyNumberRaw)))
     : 1;
 
+  const startedAt = Date.now();
+  const paymentMatch = matchPaymentMethodRequest(sampleMessage, config.paymentMethods);
+  if (paymentMatch) {
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        reply: paymentMatch.text,
+        mode: 'payment_method',
+        paymentMethodId: paymentMatch.methodId,
+        matchedRuleTitle: paymentMatch.configured
+          ? `Payment Method: ${paymentMatch.methodId.toUpperCase()}`
+          : `Payment Method Not Configured: ${paymentMatch.methodId.toUpperCase()}`,
+        attachmentId: paymentMatch.attachment?.attachmentId || '',
+        attachmentUrl: paymentMatch.attachment?.attachmentUrl || '',
+        attachmentName: paymentMatch.attachment?.attachmentName || '',
+        model: 'instant-payment-method',
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+  }
+
   const ai = getGeminiClient();
   const instantCandidate = matchKeywordRule(sampleMessage, config.rules, 'instant');
   if (!instantCandidate && !ai) {
@@ -1611,8 +1969,6 @@ export async function handleTestAiTrainingReply(
       },
     };
   }
-
-  const startedAt = Date.now();
   try {
     const groundingContext = await loadHubGroundingContext(auth.db);
     const generated = await generateReplyFromConfig(

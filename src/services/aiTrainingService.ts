@@ -3,6 +3,22 @@ import { auth } from '../firebase';
 export type AiModelOption = 'gemini-3.5-flash-lite' | 'gemini-helium';
 export type AiRuleMode = 'instant' | 'ai';
 export type AiReplyScope = 'all' | 'new_only';
+export type AiPaymentMethodId = 'chime' | 'cashapp' | 'paypal' | 'venmo' | 'stripe' | 'btc';
+
+export interface AiPaymentMethod {
+  id: AiPaymentMethodId;
+  label: string;
+  enabled: boolean;
+  tagOrAddress: string;
+  email: string;
+  paymentLink: string;
+  message: string;
+  imageAttachmentId: string;
+  imageUrl: string;
+  imageName: string;
+  imageMime: string;
+  imageSize: number;
+}
 
 export interface AiTrainingRule {
   id: string;
@@ -25,6 +41,7 @@ export interface AiTrainingConfig {
   customInstructions: string;
   handoffMessage: string;
   rules: AiTrainingRule[];
+  paymentMethods: AiPaymentMethod[];
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -32,8 +49,12 @@ export interface AiTrainingConfig {
 export interface AiTrainingTestResult {
   ok: boolean;
   reply?: string;
-  mode?: 'instant' | 'ai';
+  mode?: 'instant' | 'ai' | 'payment_method';
   matchedRuleTitle?: string | null;
+  paymentMethodId?: AiPaymentMethodId | null;
+  attachmentId?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
   model?: string;
   latencyMs?: number;
   error?: string;
