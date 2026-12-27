@@ -186,6 +186,19 @@
           "type": "string",
           "description": "Current browser push notification status reported by the player device.",
           "enum": ["on", "off", "blocked"]
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "Server-verified ISO 3166-1 alpha-2 country code detected from the player's real IP address.",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^[A-Z]{2}$"
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Server-verified country name matching countryCode.",
+          "minLength": 1,
+          "maxLength": 80
         }
       },
       "required": [

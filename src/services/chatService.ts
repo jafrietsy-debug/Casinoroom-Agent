@@ -34,6 +34,22 @@ import {
 } from './pushNotificationService';
 
 const ensureInFlight = new Map<string, Promise<void>>();
+const countrySyncAttempted = new Set<string>();
+
+export async function syncPlayerCountry(playerId: string): Promise<void> {
+  if (typeof fetch === 'undefined' || !playerId) return;
+  if (countrySyncAttempted.has(playerId)) return;
+  countrySyncAttempted.add(playerId);
+  try {
+    await fetch('/api/geo/player-country', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerId }),
+    });
+  } catch {
+    // Non-fatal background country detection
+  }
+}
 
 function makeId(prefix: string): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -72,6 +88,14 @@ function mapConversation(raw: Record<string, unknown>, id: string): Conversation
       raw.notificationStatus === 'on' || raw.notificationStatus === 'blocked'
         ? raw.notificationStatus
         : 'off',
+    countryCode:
+      typeof raw.countryCode === 'string' && /^[A-Z]{2}$/.test(raw.countryCode)
+        ? raw.countryCode
+        : undefined,
+    countryName:
+      typeof raw.countryName === 'string' && raw.countryName.trim()
+        ? raw.countryName.trim().slice(0, 80)
+        : undefined,
     createdAt: toDate(raw.createdAt),
     updatedAt: toDate(raw.updatedAt),
   };
@@ -140,6 +164,7 @@ export function ensurePlayerConversation(playerId: string): Promise<void> {
           deviceLabel: getDeviceLabel(),
         });
       }
+      void syncPlayerCountry(playerId);
     } catch (error) {
       console.warn('Could not sync initial player conversation:', error);
     } finally {

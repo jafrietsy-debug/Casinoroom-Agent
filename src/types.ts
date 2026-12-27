@@ -37,6 +37,8 @@ export interface ConversationRecord {
   deletedAt: Date | null;
   appInstalled?: boolean;
   notificationStatus?: 'on' | 'off' | 'blocked';
+  countryCode?: string;
+  countryName?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }

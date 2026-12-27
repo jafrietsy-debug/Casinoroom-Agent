@@ -61,10 +61,12 @@ async function startServer() {
       handleSaveAiTrainingConfig,
       handleTestAiTrainingReply,
     },
+    { handleSyncPlayerCountry },
   ] = await Promise.all([
     import('./api/_lib/pushServer.ts'),
     import('./api/_lib/hubServer.ts'),
     import('./api/_lib/aiAgentServer.ts'),
+    import('./api/_lib/geoServer.ts'),
   ]);
 
   const app = express();
@@ -177,6 +179,15 @@ async function startServer() {
     const { status, result } = await handleDismissPaymentAlert(
       req.headers.authorization,
       req.body,
+    );
+    res.status(status).json(result);
+  });
+
+  app.post('/api/geo/player-country', async (req, res) => {
+    const { status, result } = await handleSyncPlayerCountry(
+      req.body,
+      req.headers,
+      req.socket?.remoteAddress,
     );
     res.status(status).json(result);
   });

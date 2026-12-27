@@ -112,6 +112,7 @@ import {
 } from '../services/welcomeMessageService';
 import { formatFileSize, uploadChatAttachment } from '../services/attachmentService';
 import { isValidPlayerId } from '../services/playerIdentity';
+import { CountryBadge } from '../components/CountryBadge';
 import {
   buildPushSubscriptionId,
   checkPushCapability,
@@ -2188,6 +2189,11 @@ export function AdminDashboard({
                           <span className="text-sm font-semibold text-white truncate">
                             {conv.displayName}
                           </span>
+                          <CountryBadge
+                            countryCode={conv.countryCode}
+                            countryName={conv.countryName}
+                            compact
+                          />
                           {conv.appInstalled ? (
                             <span
                               title="App installed"
@@ -2386,6 +2392,10 @@ export function AdminDashboard({
                         <h2 className="font-display text-base font-bold text-white">
                           {selectedConversation.displayName}
                         </h2>
+                        <CountryBadge
+                          countryCode={selectedConversation.countryCode}
+                          countryName={selectedConversation.countryName}
+                        />
                         {isEffectiveOnline(selectedConversation, estimatedServerNow) ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#22C55E]">
                             <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
