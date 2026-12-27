@@ -28,6 +28,7 @@ interface MessageBubbleProps {
   pinUpdating?: boolean;
   onEditMessage?: (message: ChatMessageRecord, newText: string) => Promise<void> | void;
   onRequestDeleteMessage?: (message: ChatMessageRecord) => void;
+  adminSenderName?: string;
 }
 
 const URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"']+)/gi;
@@ -88,6 +89,7 @@ export function MessageBubble({
   pinUpdating = false,
   onEditMessage,
   onRequestDeleteMessage,
+  adminSenderName,
 }: MessageBubbleProps) {
   const isOwn = message.sender === viewerRole;
   const hasAttachment = Boolean(message.attachmentId || message.attachmentUrl);
@@ -182,6 +184,14 @@ export function MessageBubble({
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
       className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'} gap-1 group/msg`}
     >
+      {viewerRole === 'admin' &&
+        message.sender === 'admin' &&
+        message.platformContext !== 'MILON AI Assistant' &&
+        adminSenderName && (
+          <span className="text-[11px] font-semibold text-[#C4B5FD] px-1">
+            Replied by: {adminSenderName}
+          </span>
+        )}
       {message.platformContext &&
         (message.platformContext === 'MILON AI Assistant' ? (
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FFD24A] px-1">

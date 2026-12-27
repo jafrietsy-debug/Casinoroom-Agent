@@ -36,6 +36,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  Smartphone,
   Trash2,
   Upload,
   UserCheck,
@@ -49,6 +50,7 @@ import { auth, googleProvider } from '../firebase';
 import {
   AdminAccountRecord,
   AdminPermissions,
+  AdminReplyMeta,
   AdminSession,
   AdminStatus,
   BonusClaimRecord,
@@ -64,10 +66,12 @@ import {
   WelcomeMessageItem,
 } from '../types';
 import {
+  createDelegatedAdminAccount,
   createOrUpdateAdminAccount,
   deleteAdminAccount,
   resolveAdminSession,
   subscribeAdminAccounts,
+  subscribeAdminsCreatedBy,
 } from '../services/adminService';
 import {
   deleteChatMessage,
@@ -82,6 +86,7 @@ import {
   sendAdminMessage,
   setConversationPinned,
   subscribeAllConversations,
+  subscribeMessageMeta,
   subscribeMessages,
   syncServerClockOffset,
   toggleMessagePin,
@@ -226,6 +231,7 @@ export function AdminDashboard({
   const [deletingMessage, setDeletingMessage] = useState(false);
   const [paymentAlerts, setPaymentAlerts] = useState<PaymentAlertRecord[]>([]);
   const [dismissingAlertId, setDismissingAlertId] = useState<string | null>(null);
+  const [adminMetaMap, setAdminMetaMap] = useState<Map<string, AdminReplyMeta>>(() => new Map());
 
   // Welcome messages management state
   const [newWelcomeText, setNewWelcomeText] = useState('');
@@ -357,7 +363,7 @@ export function AdminDashboard({
         ) {
           return 'settings';
         }
-        if (prev === 'admins' && session.role === 'owner' && session.permissions.manageAdmins) {
+        if (prev === 'admins') {
           return 'admins';
         }
         if (session.permissions.manageChat) return 'chat';
@@ -442,11 +448,12 @@ export function AdminDashboard({
     };
   }, [canManageChat, user?.uid]);
 
-  // 3. Subscribe to selected player's messages only if authorized for Live Chat
+  // 3. Subscribe to selected player's messages and admin-only reply metadata
   useEffect(() => {
     if (!canManageChat || !selectedPlayerId) {
       setMessages([]);
       setPendingAdminMessages([]);
+      setAdminMetaMap(new Map());
       return;
     }
     const unsub = subscribeMessages(
@@ -462,7 +469,13 @@ export function AdminDashboard({
       },
       (err) => setChatError(err.message),
     );
-    return unsub;
+    const unsubMeta = subscribeMessageMeta(selectedPlayerId, (map) => {
+      setAdminMetaMap(map);
+    });
+    return () => {
+      unsub();
+      unsubMeta();
+    };
   }, [canManageChat, selectedPlayerId]);
 
   // 3b. Load Admin-only silent payment screenshot review alerts (never visible to players)
@@ -512,17 +525,24 @@ export function AdminDashboard({
     setDismissingAlertId(null);
   };
 
-  // 4. Subscribe to delegated admin accounts strictly for the Owner
+  // 4. Subscribe to admin accounts (Owner sees all; delegated admins see only admins they added)
   useEffect(() => {
-    if (!isOwner) {
+    if (!adminSession) {
       setAdminAccounts([]);
       return;
     }
-    return subscribeAdminAccounts(
+    if (isOwner) {
+      return subscribeAdminAccounts(
+        (list) => setAdminAccounts(list),
+        (err) => setAdminMgmtError(err.message),
+      );
+    }
+    return subscribeAdminsCreatedBy(
+      adminSession.email,
       (list) => setAdminAccounts(list),
       (err) => setAdminMgmtError(err.message),
     );
-  }, [isOwner]);
+  }, [adminSession, isOwner]);
 
   // 4b. Subscribe to Hub Config, Install Telemetry, Bonus Claims & Cashout Requests (authenticated admin only)
   useEffect(() => {
@@ -1343,6 +1363,12 @@ export function AdminDashboard({
     };
 
     try {
+      const senderMeta = adminSession
+        ? {
+            displayName: adminSession.displayName || adminSession.email,
+            email: adminSession.email,
+          }
+        : undefined;
       if (stagedFile) {
         const uploaded = await uploadChatAttachment(stagedFile, selectedPlayerId, 'admin');
         const isImg = uploaded.attachmentMime.startsWith('image/');
@@ -1358,9 +1384,10 @@ export function AdminDashboard({
             attachmentSize: uploaded.attachmentSize,
           },
           addOptimistic,
+          senderMeta,
         );
       } else {
-        await sendAdminMessage(selectedPlayerId, { text: trimmed }, addOptimistic);
+        await sendAdminMessage(selectedPlayerId, { text: trimmed }, addOptimistic, senderMeta);
       }
       setReplyText('');
       setStagedFile(null);
@@ -1461,9 +1488,9 @@ export function AdminDashboard({
     }
   };
 
-  // Owner-only Admin Management Handlers
+  // Admin Management Handlers (Owner manages all; active delegated admins can add new active admins)
   const openCreateAdminModal = () => {
-    if (!isOwner) return;
+    if (!adminSession) return;
     setAdminMgmtError(null);
     setEditingAdminId(null);
     setAdminFormEmail('');
@@ -1486,17 +1513,29 @@ export function AdminDashboard({
 
   const handleSaveAdmin = async (e: FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !adminSession) return;
+    if (!adminSession) return;
+    if (editingAdminId && !isOwner) return;
     setSavingAdmin(true);
     setAdminMgmtError(null);
     try {
-      await createOrUpdateAdminAccount({
-        email: adminFormEmail,
-        displayName: adminFormName,
-        permissions: adminFormPerms,
-        status: adminFormStatus,
-        ownerEmail: adminSession.email,
-      });
+      if (isOwner) {
+        await createOrUpdateAdminAccount({
+          email: adminFormEmail,
+          displayName: adminFormName,
+          permissions: adminFormPerms,
+          status: adminFormStatus,
+          ownerEmail: adminSession.email,
+          ownerName: adminSession.displayName || 'Main Admin',
+        });
+      } else {
+        await createDelegatedAdminAccount({
+          email: adminFormEmail,
+          displayName: adminFormName,
+          permissions: adminFormPerms,
+          creatorEmail: adminSession.email,
+          creatorName: adminSession.displayName || adminSession.email,
+        });
+      }
       setAdminModalOpen(false);
     } catch (err) {
       setAdminMgmtError(err instanceof Error ? err.message : 'Failed to save admin.');
@@ -1515,6 +1554,7 @@ export function AdminDashboard({
         permissions: record.permissions,
         status: record.status === 'active' ? 'disabled' : 'active',
         ownerEmail: adminSession.email,
+        ownerName: adminSession.displayName || 'Main Admin',
       });
     } catch (err) {
       setAdminMgmtError(err instanceof Error ? err.message : 'Failed to update admin status.');
@@ -1687,7 +1727,7 @@ export function AdminDashboard({
               </button>
             )}
 
-            {isOwner && (
+            {adminSession && (
               <button
                 type="button"
                 onClick={() => setActiveTab('admins')}
@@ -1698,7 +1738,7 @@ export function AdminDashboard({
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Admins ({adminAccounts.length})</span>
+                <span>{isOwner ? `Admins (${adminAccounts.length})` : 'Add Admin'}</span>
               </button>
             )}
 
@@ -2148,6 +2188,48 @@ export function AdminDashboard({
                           <span className="text-sm font-semibold text-white truncate">
                             {conv.displayName}
                           </span>
+                          {conv.appInstalled ? (
+                            <span
+                              title="App installed"
+                              aria-label="App installed"
+                              className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#22C55E]/15 text-[#4ADE80] border border-[#22C55E]/30 shrink-0"
+                            >
+                              <Smartphone className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <span
+                              title="Web only (app not installed yet)"
+                              aria-label="App not installed"
+                              className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-white/5 text-[#64748B] border border-white/10 shrink-0"
+                            >
+                              <Smartphone className="w-3 h-3" />
+                            </span>
+                          )}
+                          {conv.notificationStatus === 'on' ? (
+                            <span
+                              title="Notifications ON"
+                              aria-label="Notifications ON"
+                              className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#22C55E]/15 text-[#4ADE80] border border-[#22C55E]/30 shrink-0"
+                            >
+                              <BellRing className="w-3 h-3" />
+                            </span>
+                          ) : conv.notificationStatus === 'blocked' ? (
+                            <span
+                              title="Notifications Blocked"
+                              aria-label="Notifications Blocked"
+                              className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#EF4444]/15 text-[#F87171] border border-[#EF4444]/30 shrink-0"
+                            >
+                              <BellOff className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <span
+                              title="Notifications OFF"
+                              aria-label="Notifications OFF"
+                              className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-[#F59E0B]/12 text-[#FBBF24] border border-[#F59E0B]/25 shrink-0"
+                            >
+                              <Bell className="w-3 h-3" />
+                            </span>
+                          )}
                           {conv.isPinned && (
                             <Pin
                               className="w-3.5 h-3.5 text-[#FFD24A] shrink-0"
@@ -2160,7 +2242,7 @@ export function AdminDashboard({
                               aria-label="Payment review alert"
                             />
                           )}
-                          <span className="text-[11px] text-[#8C8FA3]">
+                          <span className="text-[11px] text-[#8C8FA3] shrink-0">
                             {online ? 'Online' : 'Offline'}
                           </span>
                         </div>
@@ -2397,6 +2479,11 @@ export function AdminDashboard({
                         pinUpdating={pinUpdatingMsgId === msg.id}
                         onEditMessage={msg.sender === 'admin' ? handleEditAdminMessage : undefined}
                         onRequestDeleteMessage={(target) => setConfirmDeleteMessage(target)}
+                        adminSenderName={
+                          msg.sender === 'admin'
+                            ? adminMetaMap.get(msg.id)?.adminName || ''
+                            : undefined
+                        }
                       />
                     ))
                   )}
@@ -2802,18 +2889,18 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* TAB 3: ADMIN MANAGEMENT (Owner / Super Admin Only) */}
-      {activeTab === 'admins' && isOwner && (
+      {/* TAB 3: ADMIN MANAGEMENT (Main Admin manages all; active delegated admins can add new active admins) */}
+      {activeTab === 'admins' && adminSession && (
         <div className="space-y-6">
           <div className="milon-glass rounded-2xl p-5 border-[#FFD24A]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <h2 className="font-display text-lg font-bold text-white">
-                Delegated Admin Access Control
+                {isOwner ? 'Delegated Admin Access Control' : 'Add Team Admin'}
               </h2>
               <p className="text-xs text-[#A6A8B8] max-w-2xl">
-                Authorize team members by their verified Google email address and assign exact
-                permissions. Delegated admins sign in through the private Admin URL using Google
-                Sign-In and cannot access Admin Management.
+                {isOwner
+                  ? 'Authorize team members by their verified Google email address and assign exact permissions. See who added each admin and disable, edit, or remove any delegated account. Main Admin cannot be disabled by anyone.'
+                  : 'You can add new team admins by their verified Google email address. Only the Main Admin can edit, disable, or remove existing admin accounts.'}
               </p>
             </div>
             <button
@@ -2836,11 +2923,12 @@ export function AdminDashboard({
             <div className="milon-glass rounded-2xl p-10 text-center space-y-3">
               <Users className="w-10 h-10 text-[#FFD24A]/60 mx-auto" />
               <h3 className="font-display text-base font-bold text-white">
-                No Delegated Admins Configured
+                {isOwner ? 'No Delegated Admins Configured' : 'No Admins Added By You Yet'}
               </h3>
               <p className="text-xs text-[#9B9EB2] max-w-md mx-auto">
-                Only the Owner ({adminSession.email}) currently holds access. Use &ldquo;Add
-                Admin&rdquo; above to grant scoped permissions to another team member.
+                {isOwner
+                  ? `Only the Owner (${adminSession.email}) currently holds access. Use "Add Admin" above to grant scoped permissions to another team member.`
+                  : 'Use "Add Admin" above to invite a new team member. Admins you add will appear here and are visible to the Main Admin.'}
               </p>
             </div>
           ) : (
@@ -2893,61 +2981,73 @@ export function AdminDashboard({
                           Platforms
                         </span>
                       </div>
+
+                      <p className="text-[11px] text-[#9B9EB2] truncate">
+                        Added by:{' '}
+                        <span className="font-semibold text-[#E2E8F0]">
+                          {record.createdByName || record.createdByEmail}
+                        </span>
+                        {record.createdByName && record.createdByEmail ? (
+                          <span className="text-[#7C7F94] font-mono"> ({record.createdByEmail})</span>
+                        ) : null}
+                      </p>
                     </div>
 
-                    <div className="space-y-2 pt-2 border-t border-white/8">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditAdminModal(record)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-semibold text-white transition-colors cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Permissions</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAdminStatus(record)}
-                          className="px-3 py-2 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-semibold text-[#E2E8F0] transition-colors cursor-pointer"
-                        >
-                          {isActive ? 'Disable' : 'Enable'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmDeleteAdminId((prev) =>
-                              prev === record.id ? null : record.id,
-                            )
-                          }
-                          aria-label={`Remove ${record.displayName}`}
-                          className="p-2 rounded-lg bg-[#EF4444]/12 hover:bg-[#EF4444]/25 text-[#FCA5A5] transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {confirmDeleteAdminId === record.id && (
-                        <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/30">
-                          <span className="text-[11px] text-[#FCA5A5]">Revoke admin access?</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteAdminId(null)}
-                              className="px-2 py-1 rounded text-[11px] text-white/80 hover:text-white cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteAdmin(record.id)}
-                              className="px-2.5 py-1 rounded bg-[#EF4444] text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              Revoke
-                            </button>
-                          </div>
+                    {isOwner && (
+                      <div className="space-y-2 pt-2 border-t border-white/8">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditAdminModal(record)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-semibold text-white transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Permissions</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAdminStatus(record)}
+                            className="px-3 py-2 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-semibold text-[#E2E8F0] transition-colors cursor-pointer"
+                          >
+                            {isActive ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmDeleteAdminId((prev) =>
+                                prev === record.id ? null : record.id,
+                              )
+                            }
+                            aria-label={`Remove ${record.displayName}`}
+                            className="p-2 rounded-lg bg-[#EF4444]/12 hover:bg-[#EF4444]/25 text-[#FCA5A5] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                      )}
-                    </div>
+
+                        {confirmDeleteAdminId === record.id && (
+                          <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/30">
+                            <span className="text-[11px] text-[#FCA5A5]">Revoke admin access?</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAdminId(null)}
+                                className="px-2 py-1 rounded text-[11px] text-white/80 hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAdmin(record.id)}
+                                className="px-2.5 py-1 rounded bg-[#EF4444] text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Revoke
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2978,8 +3078,8 @@ export function AdminDashboard({
       {/* TAB 5: AI AGENT TRAINING */}
       {activeTab === 'ai' && canManageChat && <AdminAiAgentTab />}
 
-      {/* Owner-Only Admin Create / Edit Modal */}
-      {adminModalOpen && isOwner && (
+      {/* Admin Create / Edit Modal (Delegated admins can only create new active admins) */}
+      {adminModalOpen && adminSession && (isOwner || !editingAdminId) && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="milon-glass rounded-2xl max-w-md w-full p-6 space-y-5">
             <div className="flex items-center justify-between gap-4 border-b border-white/10 pb-3">
@@ -3024,17 +3124,19 @@ export function AdminDashboard({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#C2C4D2]">Account Status</label>
-                <select
-                  value={adminFormStatus}
-                  onChange={(e) => setAdminFormStatus(e.target.value as AdminStatus)}
-                  className="w-full rounded-xl bg-[#07080D] border border-white/12 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#E5B84B]"
-                >
-                  <option value="active">Active</option>
-                  <option value="disabled">Disabled</option>
-                </select>
-              </div>
+              {isOwner && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#C2C4D2]">Account Status</label>
+                  <select
+                    value={adminFormStatus}
+                    onChange={(e) => setAdminFormStatus(e.target.value as AdminStatus)}
+                    className="w-full rounded-xl bg-[#07080D] border border-white/12 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#E5B84B]"
+                  >
+                    <option value="active">Active</option>
+                    <option value="disabled">Disabled</option>
+                  </select>
+                </div>
+              )}
 
               <div className="space-y-2.5 pt-1">
                 <span className="block text-xs font-medium text-[#C2C4D2]">

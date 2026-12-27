@@ -51,6 +51,17 @@ service cloud.firestore {
       return request.auth.token.email.lower().replace('[^a-z0-9_-]', '_');
     }
 
+    function isActiveAdmin() {
+      return isOwner()
+        || (
+          isVerifiedAccount()
+          && exists(/databases/$(database)/documents/admins/$(adminKey()))
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.role == 'admin'
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.status == 'active'
+          && get(/databases/$(database)/documents/admins/$(adminKey())).data.email.lower() == request.auth.token.email.lower()
+        );
+    }
+
     function hasAdminPermission(perm) {
       return isOwner()
         || (
@@ -117,7 +128,8 @@ service cloud.firestore {
           'lastMessagePreview', 'lastMessageAt', 'lastMessageSender',
           'unreadByAdmin', 'unreadByPlayer', 'adminLastReadAt', 'playerLastReadAt',
           'status', 'createdAt', 'updatedAt',
-          'isPinned', 'pinnedAt', 'isDeleted', 'deletedAt'
+          'isPinned', 'pinnedAt', 'isDeleted', 'deletedAt',
+          'appInstalled', 'notificationStatus'
         ])
         && isPlayerToken(data.playerId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
@@ -137,7 +149,9 @@ service cloud.firestore {
         && (!('isPinned' in data) || data.isPinned is bool)
         && (!('pinnedAt' in data) || data.pinnedAt == null || data.pinnedAt is timestamp)
         && (!('isDeleted' in data) || data.isDeleted is bool)
-        && (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp);
+        && (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp)
+        && (!('appInstalled' in data) || data.appInstalled is bool)
+        && (!('notificationStatus' in data) || data.notificationStatus in ['on', 'off', 'blocked']);
     }
 
     function isValidMessage(data) {
@@ -216,6 +230,16 @@ service cloud.firestore {
         && (perms.manageChat == true || perms.managePlatforms == true);
     }
 
+    function isValidMessageMeta(data) {
+      return data.keys().hasAll(['id', 'playerId', 'adminName', 'adminEmail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'playerId', 'adminName', 'adminEmail', 'createdAt'])
+        && isValidId(data.id) && data.id.size() <= 64
+        && isPlayerToken(data.playerId)
+        && data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 60
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll([
           'id', 'email', 'displayName', 'role', 'status',
@@ -223,7 +247,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'email', 'displayName', 'role', 'status',
-          'permissions', 'createdByEmail', 'createdAt', 'updatedAt'
+          'permissions', 'createdByEmail', 'createdByName', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id.size() >= 3
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
@@ -232,6 +256,7 @@ service cloud.firestore {
         && data.status in ['active', 'disabled']
         && isValidAdminPermissions(data.permissions)
         && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 200
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -362,8 +387,10 @@ service cloud.firestore {
             && (!incoming().diff(existing()).affectedKeys().hasAny(['isDeleted', 'deletedAt'])
               || (incoming().isDeleted == true && incoming().deletedAt == request.time)
               || (incoming().isDeleted == false && incoming().deletedAt == null)))
-          // Tier 2a: Player presence heartbeat
-          || (incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeen', 'updatedAt', 'deviceLabel'])
+          // Tier 2a: Player presence heartbeat (optionally syncing app install & notification status)
+          || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'isOnline', 'lastSeen', 'updatedAt', 'deviceLabel', 'appInstalled', 'notificationStatus'
+            ])
             && incoming().lastSeen == request.time
             && incoming().updatedAt == request.time)
           // Tier 2b: Player marks thread read
@@ -388,6 +415,11 @@ service cloud.firestore {
           // Tier 2e: Player updates preview after editing/deleting their own latest message
           || (incoming().diff(existing()).affectedKeys().hasOnly([
               'lastMessagePreview', 'lastMessageAt', 'lastMessageSender', 'updatedAt'
+            ])
+            && incoming().updatedAt == request.time)
+          // Tier 2f: Player updates appInstalled / notificationStatus flags
+          || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'appInstalled', 'notificationStatus', 'updatedAt'
             ])
             && incoming().updatedAt == request.time)
         );
@@ -455,6 +487,23 @@ service cloud.firestore {
           && isPlayerToken(playerId)
           && (hasAdminPermission('manageChat') || existing().sender == 'player');
       }
+
+      // Admin-only reply sender attribution (never readable or writable by players)
+      match /message_meta/{messageId} {
+        allow get, list: if hasAdminPermission('manageChat');
+        allow create: if isValidId(messageId)
+          && isPlayerToken(playerId)
+          && hasAdminPermission('manageChat')
+          && isValidMessageMeta(incoming())
+          && incoming().id == messageId
+          && incoming().playerId == playerId
+          && incoming().adminEmail.lower() == request.auth.token.email.lower()
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(messageId)
+          && isPlayerToken(playerId)
+          && hasAdminPermission('manageChat');
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -519,20 +568,28 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Admins Registry (Owner-managed; delegated admins can read ONLY their own record)
+    // Admins Registry (Owner manages all; active delegated admins can ADD new
+    // non-owner active admins attributed to themselves, and read ONLY their own
+    // record or admins they created. Only Owner can update, disable, or delete.)
     // -------------------------------------------------------------------------
     match /admins/{adminId} {
       allow get: if isVerifiedAccount()
         && isValidId(adminId)
-        && (isOwner() || adminId == adminKey());
-      allow list: if isOwner();
-      allow create: if isOwner()
+        && (
+          isOwner()
+          || adminId == adminKey()
+          || (isActiveAdmin() && resource != null && resource.data.createdByEmail == request.auth.token.email.lower())
+        );
+      allow list: if isOwner()
+        || (isActiveAdmin() && resource.data.createdByEmail == request.auth.token.email.lower());
+      allow create: if isActiveAdmin()
         && isValidId(adminId)
         && isValidAdminUser(incoming())
         && incoming().id == adminId
         && incoming().email.lower() != 'jafrietsy@gmail.com'
         && incoming().id == incoming().email.lower().replace('[^a-z0-9_-]', '_')
-        && incoming().createdByEmail.lower() == 'jafrietsy@gmail.com'
+        && incoming().createdByEmail == request.auth.token.email.lower()
+        && (isOwner() || incoming().status == 'active')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isOwner()

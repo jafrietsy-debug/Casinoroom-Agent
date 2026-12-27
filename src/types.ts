@@ -35,8 +35,20 @@ export interface ConversationRecord {
   pinnedAt: Date | null;
   isDeleted: boolean;
   deletedAt: Date | null;
+  appInstalled?: boolean;
+  notificationStatus?: 'on' | 'off' | 'blocked';
   createdAt: Date | null;
   updatedAt: Date | null;
+}
+
+export type PlayerNotificationStatus = 'on' | 'off' | 'blocked';
+
+export interface AdminReplyMeta {
+  id: string;
+  playerId: string;
+  adminName: string;
+  adminEmail: string;
+  createdAt: Date | null;
 }
 
 export type MessageType = 'text' | 'image' | 'file' | 'link';
@@ -85,6 +97,7 @@ export interface AdminAccountRecord {
   status: AdminStatus;
   permissions: AdminPermissions;
   createdByEmail: string;
+  createdByName?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }

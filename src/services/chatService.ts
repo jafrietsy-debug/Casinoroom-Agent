@@ -18,7 +18,14 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { ChatMessageRecord, ConversationRecord, MessageType, SenderRole } from '../types';
+import {
+  AdminReplyMeta,
+  ChatMessageRecord,
+  ConversationRecord,
+  MessageType,
+  PlayerNotificationStatus,
+  SenderRole,
+} from '../types';
 import { deletePlayerAttachments, deleteSingleAttachment } from './attachmentService';
 import { getDeviceLabel, getPlayerDisplayName } from './playerIdentity';
 import {
@@ -60,6 +67,11 @@ function mapConversation(raw: Record<string, unknown>, id: string): Conversation
     pinnedAt: toDate(raw.pinnedAt),
     isDeleted: Boolean(raw.isDeleted),
     deletedAt: toDate(raw.deletedAt),
+    appInstalled: raw.appInstalled === true,
+    notificationStatus:
+      raw.notificationStatus === 'on' || raw.notificationStatus === 'blocked'
+        ? raw.notificationStatus
+        : 'off',
     createdAt: toDate(raw.createdAt),
     updatedAt: toDate(raw.updatedAt),
   };
@@ -154,6 +166,36 @@ export async function updatePlayerPresence(playerId: string, isOnline: boolean):
     });
   } catch {
     // Non-fatal on unload/network loss
+  }
+}
+
+export async function syncPlayerDeviceStatus(
+  playerId: string,
+  status: {
+    appInstalled?: boolean;
+    notificationStatus?: PlayerNotificationStatus;
+  },
+): Promise<void> {
+  const convRef = doc(db, 'conversations', playerId);
+  try {
+    const snap = await getDoc(convRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    const update: Record<string, unknown> = {};
+    if (typeof status.appInstalled === 'boolean' && data.appInstalled !== status.appInstalled) {
+      update.appInstalled = status.appInstalled;
+    }
+    if (
+      status.notificationStatus &&
+      data.notificationStatus !== status.notificationStatus
+    ) {
+      update.notificationStatus = status.notificationStatus;
+    }
+    if (Object.keys(update).length === 0) return;
+    update.updatedAt = serverTimestamp();
+    await updateDoc(convRef, update);
+  } catch {
+    // Non-fatal background device flag sync
   }
 }
 
@@ -268,6 +310,38 @@ export function subscribeMessages(
       } catch (wrapped) {
         console.error(wrapped);
       }
+    },
+  );
+}
+
+export function subscribeMessageMeta(
+  playerId: string,
+  onData: (metaByMessageId: Map<string, AdminReplyMeta>) => void,
+): () => void {
+  const q = query(
+    collection(db, 'conversations', playerId, 'message_meta'),
+    orderBy('createdAt', 'desc'),
+    limit(150),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const map = new Map<string, AdminReplyMeta>();
+      for (const d of snapshot.docs) {
+        const raw = d.data({ serverTimestamps: 'estimate' });
+        const id = String(raw.id || d.id);
+        map.set(id, {
+          id,
+          playerId: String(raw.playerId || playerId),
+          adminName: String(raw.adminName || ''),
+          adminEmail: String(raw.adminEmail || ''),
+          createdAt: toDate(raw.createdAt),
+        });
+      }
+      onData(map);
+    },
+    (error) => {
+      console.warn('Could not subscribe to admin reply metadata:', error);
     },
   );
 }
@@ -461,10 +535,12 @@ export async function sendAdminMessage(
   playerId: string,
   payload: SendMessagePayload,
   onOptimistic?: (msg: ChatMessageRecord) => void,
+  adminMeta?: { displayName: string; email: string },
 ): Promise<string> {
   const convRef = doc(db, 'conversations', playerId);
   const msgId = makeId('msg');
   const msgRef = doc(db, 'conversations', playerId, 'messages', msgId);
+  const metaRef = doc(db, 'conversations', playerId, 'message_meta', msgId);
   const preview = buildPreview(payload);
 
   const detectedType: MessageType =
@@ -527,6 +603,19 @@ export async function sendAdminMessage(
       editedAt: null,
       createdAt: serverTimestamp(),
     });
+
+    const cleanAdminEmail = adminMeta?.email?.trim().toLowerCase().slice(0, 200) || '';
+    const cleanAdminName =
+      adminMeta?.displayName?.trim().slice(0, 60) || cleanAdminEmail || '';
+    if (cleanAdminEmail && cleanAdminName) {
+      batch.set(metaRef, {
+        id: msgId,
+        playerId,
+        adminName: cleanAdminName,
+        adminEmail: cleanAdminEmail,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     await batch.commit();
     void triggerPlayerPushForAdminReply(playerId, msgId);

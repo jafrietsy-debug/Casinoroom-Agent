@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, BellOff, X } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from './firebase';
 import {
@@ -22,7 +23,12 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { PlayerInstallPopup } from './components/InstallPopups';
 import { PlayerBenefitsDrawer } from './components/PlayerBenefitsDrawer';
 import { getExistingPlayerId, getOrCreatePlayerId } from './services/playerIdentity';
-import { registerPwaServiceWorker, syncManifestForRoute } from './services/pwaService';
+import {
+  hasMarkedAppInstalled,
+  isStandaloneMode,
+  registerPwaServiceWorker,
+  syncManifestForRoute,
+} from './services/pwaService';
 import { playNotificationSound } from './services/notificationSoundService';
 import {
   DEFAULT_HUB_PUBLIC_CONFIG,
@@ -49,6 +55,7 @@ import {
   sendOfflinePresenceBeacon,
   subscribeMessages,
   subscribePlayerConversation,
+  syncPlayerDeviceStatus,
   updatePlayerPresence,
 } from './services/chatService';
 
@@ -108,6 +115,12 @@ export default function App() {
   const [installPopupForceOpen, setInstallPopupForceOpen] = useState(false);
   const [benefitsOpen, setBenefitsOpen] = useState(false);
   const [benefitsTab, setBenefitsTab] = useState<'bonus' | 'cashout'>('bonus');
+  const [pushPromptDismissedForView, setPushPromptDismissedForView] = useState(false);
+  const lastSyncedDeviceStatusRef = useRef<{
+    playerId: string;
+    appInstalled: boolean;
+    notificationStatus: 'on' | 'off' | 'blocked';
+  } | null>(null);
 
   const isPlayerView = currentPage !== 'admin';
 
@@ -200,24 +213,6 @@ export default function App() {
     let removeGestureFallback: (() => void) | null = null;
     let permissionStatusRef: PermissionStatus | null = null;
 
-    const AUTO_PROMPT_SESSION_KEY = 'milon_player_auto_push_prompted_v1';
-
-    const hasSessionPrompted = () => {
-      try {
-        return window.sessionStorage.getItem(AUTO_PROMPT_SESSION_KEY) === '1';
-      } catch {
-        return false;
-      }
-    };
-
-    const markSessionPrompted = () => {
-      try {
-        window.sessionStorage.setItem(AUTO_PROMPT_SESSION_KEY, '1');
-      } catch {
-        // Ignore storage errors
-      }
-    };
-
     const cleanupGestureFallback = () => {
       if (removeGestureFallback) {
         removeGestureFallback();
@@ -243,8 +238,8 @@ export default function App() {
         const effectivePlayerId = playerId || getOrCreatePlayerId();
 
         if (directPermission === 'granted') {
-          markSessionPrompted();
           cleanupGestureFallback();
+          setPushPromptDismissedForView(false);
           const res = await enablePushNotifications({
             role: 'player',
             playerId: effectivePlayerId,
@@ -261,26 +256,21 @@ export default function App() {
             role: 'player',
             playerId: effectivePlayerId,
           });
-          markSessionPrompted();
           cleanupGestureFallback();
         } else {
           const elapsed = Date.now() - startedAt;
           // If the browser immediately suppressed an automatic prompt without a gesture,
-          // retry once on the player's first tap/click anywhere on the page.
+          // retry once on the player's first click (bubble phase so Live Chat clicks finish first).
           if (!fromUserGesture && elapsed < 350 && !removeGestureFallback) {
             const onFirstGesture = () => {
               cleanupGestureFallback();
               void attemptAutoEnable(true);
             };
-            // Wait for the click bubble phase (not pointerdown) so button clicks like
-            // Live Chat always complete before any browser permission dialog opens.
             window.addEventListener('click', onFirstGesture, { once: true, passive: true });
             removeGestureFallback = () => {
               window.removeEventListener('click', onFirstGesture);
             };
           } else {
-            // User genuinely dismissed the native prompt for this session
-            markSessionPrompted();
             cleanupGestureFallback();
           }
         }
@@ -317,8 +307,7 @@ export default function App() {
           cap.hasVapidKey &&
           cap.permission === 'default' &&
           getLocalPushPreference('player') !== 'disabled' &&
-          !promptAttempted &&
-          !hasSessionPrompted()
+          !promptAttempted
         ) {
           promptAttempted = true;
           void attemptAutoEnable(false);
@@ -715,6 +704,40 @@ export default function App() {
     };
   }, [playerId, isPlayerView]);
 
+  // Keep player's appInstalled & notificationStatus synced on their conversation doc for Admin player list
+  useEffect(() => {
+    if (!isPlayerView || !playerId) return;
+    const syncNow = () => {
+      const appInstalled = isStandaloneMode() || hasMarkedAppInstalled('player');
+      const notificationStatus: 'on' | 'off' | 'blocked' =
+        playerPushEnabled && playerPushPermission === 'granted'
+          ? 'on'
+          : playerPushPermission === 'denied'
+            ? 'blocked'
+            : 'off';
+      const prev = lastSyncedDeviceStatusRef.current;
+      if (
+        prev &&
+        prev.playerId === playerId &&
+        prev.appInstalled === appInstalled &&
+        prev.notificationStatus === notificationStatus
+      ) {
+        return;
+      }
+      lastSyncedDeviceStatusRef.current = { playerId, appInstalled, notificationStatus };
+      void syncPlayerDeviceStatus(playerId, { appInstalled, notificationStatus });
+    };
+    syncNow();
+    const onAppInstalled = () => {
+      lastSyncedDeviceStatusRef.current = null;
+      syncNow();
+    };
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, [isPlayerView, playerId, playerPushEnabled, playerPushPermission]);
+
   const mergedMessages = useMemo(() => {
     if (pendingMessages.length === 0) return messages;
     const seen = new Set(messages.map((m) => m.id));
@@ -808,6 +831,79 @@ export default function App() {
           onOpenChat={() => handleOpenChat()}
           onContactAction={handleContactAction}
         />
+
+        {isPlayerView &&
+          !chatOpen &&
+          !pushPromptDismissedForView &&
+          !(playerPushEnabled && playerPushPermission === 'granted') &&
+          ((playerPushSupported && playerHasVapidKey) || playerRequiresIosHome) && (
+            <div
+              role="region"
+              aria-label="Notification permission prompt"
+              className="fixed bottom-20 left-4 right-4 sm:right-auto sm:w-[360px] z-[45] milon-glass rounded-2xl border border-[#FFD24A]/45 p-3.5 shadow-[0_18px_45px_rgba(0,0,0,0.85)]"
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      playerPushPermission === 'denied'
+                        ? 'bg-[#EF4444]/15 text-[#F87171] border border-[#EF4444]/35'
+                        : 'bg-[#FFD24A]/15 text-[#FFD24A] border border-[#FFD24A]/35'
+                    }`}
+                  >
+                    {playerPushPermission === 'denied' ? (
+                      <BellOff className="w-4 h-4" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-xs font-extrabold text-white">
+                      {playerPushPermission === 'denied'
+                        ? 'Notifications are blocked'
+                        : 'Allow instant reply alerts'}
+                    </p>
+                    <p className="text-[11px] text-[#C4C0D8] leading-snug">
+                      {playerPushPermission === 'denied'
+                        ? 'Tap the lock/site settings icon in your browser bar, set Notifications to Allow, then refresh.'
+                        : playerRequiresIosHome
+                          ? 'Add this app to your iPhone Home Screen, then open it to enable instant alerts.'
+                          : 'Tap Allow so you get instant alerts when support replies to your chat.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPushPromptDismissedForView(true)}
+                  aria-label="Close notification prompt"
+                  className="p-1 rounded-lg text-[#9B9EB2] hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {playerPushPermission !== 'denied' && !playerRequiresIosHome && (
+                <div className="mt-2.5 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPushPromptDismissedForView(true)}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#A5A0BD] hover:text-white cursor-pointer"
+                  >
+                    Not now
+                  </button>
+                  <button
+                    type="button"
+                    disabled={playerPushBusy}
+                    onClick={() => {
+                      void handleEnablePlayerPush();
+                    }}
+                    className="milon-btn-gold px-3.5 py-1.5 rounded-lg text-[11px] font-extrabold disabled:opacity-50 cursor-pointer"
+                  >
+                    {playerPushBusy ? 'Enabling...' : 'Allow Notifications'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
         <OfflineIndicator />
 

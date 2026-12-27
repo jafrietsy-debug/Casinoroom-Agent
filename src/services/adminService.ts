@@ -12,6 +12,7 @@ import {
   Timestamp,
   Unsubscribe,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../firebase';
 import { AdminAccountRecord, AdminPermissions, AdminSession, AdminStatus } from '../types';
@@ -55,6 +56,7 @@ function mapAdminDoc(id: string, raw: Record<string, unknown>): AdminAccountReco
       managePlatforms: Boolean(rawPerms.managePlatforms),
     },
     createdByEmail: String(raw.createdByEmail || ''),
+    createdByName: typeof raw.createdByName === 'string' ? raw.createdByName : undefined,
     createdAt: toDate(raw.createdAt),
     updatedAt: toDate(raw.updatedAt),
   };
@@ -137,12 +139,37 @@ export function subscribeAdminAccounts(
   );
 }
 
+export function subscribeAdminsCreatedBy(
+  creatorEmail: string,
+  onData: (admins: AdminAccountRecord[]) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const normalized = normalizeAdminEmail(creatorEmail);
+  const q = query(
+    collection(db, ADMINS_COL),
+    where('createdByEmail', '==', normalized),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((docSnap) => mapAdminDoc(docSnap.id, docSnap.data() as Record<string, unknown>))
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    },
+  );
+}
+
 export async function createOrUpdateAdminAccount(input: {
   email: string;
   displayName: string;
   permissions: AdminPermissions;
   status: AdminStatus;
   ownerEmail: string;
+  ownerName?: string;
 }): Promise<void> {
   const email = normalizeAdminEmail(input.email);
   if (!isValidEmailAddress(email)) {
@@ -188,12 +215,61 @@ export async function createOrUpdateAdminAccount(input: {
           managePlatforms: Boolean(input.permissions.managePlatforms),
         },
         createdByEmail: normalizeAdminEmail(input.ownerEmail),
+        createdByName: (input.ownerName || 'Owner').trim().slice(0, 60),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `${ADMINS_COL}/${adminKey}`);
+  }
+}
+
+export async function createDelegatedAdminAccount(input: {
+  email: string;
+  displayName: string;
+  permissions: AdminPermissions;
+  creatorEmail: string;
+  creatorName: string;
+}): Promise<void> {
+  const email = normalizeAdminEmail(input.email);
+  if (!isValidEmailAddress(email)) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+  if (email === normalizeAdminEmail(ADMIN_EMAIL)) {
+    throw new Error('The Main Admin account cannot be modified or added again.');
+  }
+
+  const displayName = input.displayName.trim();
+  if (!displayName || displayName.length > 60) {
+    throw new Error('Admin display name must be between 1 and 60 characters.');
+  }
+
+  if (!input.permissions.manageChat && !input.permissions.managePlatforms) {
+    throw new Error('Assign at least one permission (Live Chat or Platforms).');
+  }
+
+  const adminKey = normalizeAdminEmailKey(email);
+  const adminRef = doc(db, ADMINS_COL, adminKey);
+
+  try {
+    await setDoc(adminRef, {
+      id: adminKey,
+      email,
+      displayName,
+      role: 'admin',
+      status: 'active',
+      permissions: {
+        manageChat: Boolean(input.permissions.manageChat),
+        managePlatforms: Boolean(input.permissions.managePlatforms),
+      },
+      createdByEmail: normalizeAdminEmail(input.creatorEmail),
+      createdByName: input.creatorName.trim().slice(0, 60) || normalizeAdminEmail(input.creatorEmail),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `${ADMINS_COL}/${adminKey}`);
   }
 }
 

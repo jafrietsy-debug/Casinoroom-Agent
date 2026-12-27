@@ -177,6 +177,15 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the conversation was moved to Trash (null if active)."
+        },
+        "appInstalled": {
+          "type": "boolean",
+          "description": "Whether the player has installed the MILON PWA or opened it in standalone app mode."
+        },
+        "notificationStatus": {
+          "type": "string",
+          "description": "Current browser push notification status reported by the player device.",
+          "enum": ["on", "off", "blocked"]
         }
       },
       "required": [
@@ -303,6 +312,45 @@
         "platformContext",
         "createdAt"
       ]
+    },
+    "MessageMeta": {
+      "title": "MessageMeta",
+      "description": "Admin-only audit metadata recording which admin display name and email sent an admin reply.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Matching message ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Parent anonymous player ID.",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^milon_[a-zA-Z0-9]{18,48}$"
+        },
+        "adminName": {
+          "type": "string",
+          "description": "Display name of the admin who sent the reply.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "adminEmail": {
+          "type": "string",
+          "description": "Verified email address of the admin who sent the reply.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the reply metadata was recorded."
+        }
+      },
+      "required": ["id", "playerId", "adminName", "adminEmail", "createdAt"]
     },
     "ChatAttachment": {
       "title": "ChatAttachment",
@@ -435,6 +483,10 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 200
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 60
         },
         "createdAt": {
           "type": "string",
@@ -800,6 +852,10 @@
     "/conversations/{playerId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Real-time chat messages belonging to a player conversation."
+    },
+    "/conversations/{playerId}/message_meta/{messageId}": {
+      "schema": { "$ref": "#/entities/MessageMeta" },
+      "description": "Admin-only reply sender attribution (never readable by players)."
     },
     "/chat_attachments/{attachmentId}": {
       "schema": { "$ref": "#/entities/ChatAttachment" },
