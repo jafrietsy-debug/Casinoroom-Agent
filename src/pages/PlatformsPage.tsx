@@ -1,8 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Crown, Search } from 'lucide-react';
-import { PlatformAvailability, PlatformItem } from '../types';
+import { PlatformItem } from '../types';
 import { PlatformCard } from '../components/PlatformCard';
+import {
+  getLocalDayKey,
+  HITTING_PRIORITY_IDS,
+  pickDailyPlatforms,
+  pickDailyWeightedPlatforms,
+} from '../utils/dailyGames';
 
 interface PlatformsPageProps {
   platforms: PlatformItem[];
@@ -10,29 +16,88 @@ interface PlatformsPageProps {
   onOpenChat: (platformContext?: string) => void;
 }
 
-const FILTER_OPTIONS: { id: 'all' | PlatformAvailability; label: string }[] = [
+type DirectoryFilter = 'all' | 'online' | 'vip_only' | 'hitting';
+
+const FILTER_OPTIONS: { id: DirectoryFilter; label: string }[] = [
   { id: 'all', label: 'All Platforms' },
   { id: 'online', label: 'Online' },
   { id: 'vip_only', label: 'VIP Access' },
-  { id: 'maintenance', label: 'Maintenance' },
+  { id: 'hitting', label: 'Hitting' },
 ];
 
 export function PlatformsPage({ platforms, loading, onOpenChat }: PlatformsPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | PlatformAvailability>('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<DirectoryFilter>('all');
+  const [dayKey, setDayKey] = useState<string>(() => getLocalDayKey());
+
+  useEffect(() => {
+    const syncDayKey = () => {
+      const next = getLocalDayKey();
+      setDayKey((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('focus', syncDayKey);
+    document.addEventListener('visibilitychange', syncDayKey);
+    return () => {
+      window.removeEventListener('focus', syncDayKey);
+      document.removeEventListener('visibilitychange', syncDayKey);
+    };
+  }, []);
+
+  const onlinePool = useMemo(
+    () => platforms.filter((item) => item.availability === 'online'),
+    [platforms],
+  );
+
+  const dailyVipGames = useMemo(() => {
+    const explicitVip = platforms.filter((item) => item.availability === 'vip_only');
+    if (explicitVip.length >= 4) return explicitVip.slice(0, 4);
+    const vipIds = new Set(explicitVip.map((item) => item.id));
+    const fillerPool = (onlinePool.length > 0 ? onlinePool : platforms).filter(
+      (item) => !vipIds.has(item.id),
+    );
+    return [
+      ...explicitVip,
+      ...pickDailyPlatforms(fillerPool, 'milon-vip', dayKey, 4 - explicitVip.length),
+    ];
+  }, [platforms, onlinePool, dayKey]);
+
+  const dailyHittingGames = useMemo(() => {
+    const pool = onlinePool.length > 0 ? onlinePool : platforms;
+    return pickDailyWeightedPlatforms(
+      pool,
+      'milon-hitting',
+      dayKey,
+      HITTING_PRIORITY_IDS,
+      4,
+      4,
+    );
+  }, [platforms, onlinePool, dayKey]);
 
   const filtered = useMemo(() => {
+    const baseList =
+      availabilityFilter === 'all'
+        ? platforms
+        : availabilityFilter === 'online'
+          ? onlinePool
+          : availabilityFilter === 'vip_only'
+            ? dailyVipGames
+            : dailyHittingGames;
+
     const q = searchQuery.trim().toLowerCase();
-    return platforms.filter((item) => {
-      const matchesStatus =
-        availabilityFilter === 'all' || item.availability === availabilityFilter;
-      const matchesQuery =
-        !q ||
+    if (!q) return baseList;
+    return baseList.filter(
+      (item) =>
         item.name.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q);
-      return matchesStatus && matchesQuery;
-    });
-  }, [platforms, searchQuery, availabilityFilter]);
+        item.description.toLowerCase().includes(q),
+    );
+  }, [
+    platforms,
+    onlinePool,
+    dailyVipGames,
+    dailyHittingGames,
+    searchQuery,
+    availabilityFilter,
+  ]);
 
   return (
     <div className="relative bg-[#05040A] min-h-[80vh]">
@@ -72,24 +137,34 @@ export function PlatformsPage({ platforms, loading, onOpenChat }: PlatformsPageP
         </motion.div>
 
         {/* Segmented Status Filter */}
-        <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[#0C0A16] border border-white/10 w-fit">
-          {FILTER_OPTIONS.map((opt) => {
-            const active = availabilityFilter === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setAvailabilityFilter(opt.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'milon-btn-gold'
-                    : 'text-[#B8B4CC] hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[#0C0A16] border border-white/10 w-fit">
+            {FILTER_OPTIONS.map((opt) => {
+              const active = availabilityFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAvailabilityFilter(opt.id)}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'milon-btn-gold'
+                      : 'text-[#B8B4CC] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {(availabilityFilter === 'hitting' || availabilityFilter === 'vip_only') && (
+            <p className="text-xs font-semibold text-[#FFE599]/90">
+              {availabilityFilter === 'hitting'
+                ? "Today's 4 Hitting games — refreshes daily"
+                : "Today's 4 VIP picks — refreshes daily"}
+            </p>
+          )}
         </div>
 
         {/* Responsive Grid: 2 columns on mobile, 3 tablet, 4 desktop */}
