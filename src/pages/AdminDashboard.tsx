@@ -2805,7 +2805,7 @@ export function AdminDashboard({
                   Default Platforms Not Yet Saved in Firestore
                 </p>
                 <p className="text-xs text-[#A6A8B8]">
-                  Click below to initialize the 7 default MILON platforms into Firestore so you can
+                  Click below to initialize the 13 default MILON platforms into Firestore so you can
                   edit URLs, descriptions, logos, and availability live.
                 </p>
               </div>
@@ -2816,7 +2816,7 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#E5B84B] hover:bg-[#F5D06B] text-[#050508] text-xs font-bold whitespace-nowrap cursor-pointer"
               >
                 {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                <span>Initialize 7 Platforms</span>
+                <span>Initialize 13 Platforms</span>
               </button>
             </div>
           )}

@@ -77,14 +77,23 @@ export function subscribePlatforms(
           logoUrl: resolveBrandAssetUrl(String(raw.logoUrl || centralDefault?.logoUrl || '')),
           webUrl:
             rawWebUrl || (!rawDownloadUrl ? centralDefault?.webUrl || '' : ''),
-          downloadUrl: rawDownloadUrl,
+          downloadUrl:
+            rawDownloadUrl || (!rawWebUrl ? centralDefault?.downloadUrl || '' : ''),
           availability: (raw.availability as PlatformItem['availability']) || 'online',
           accentColor: (raw.accentColor as PlatformItem['accentColor']) || 'gold',
           sortOrder: Number(raw.sortOrder ?? 10),
           updatedAt: raw.updatedAt instanceof Timestamp ? raw.updatedAt.toDate() : null,
         };
       });
-      onData(list, true);
+      const existingIds = new Set(list.map((item) => item.id));
+      const missingDefaults = CENTRAL_PLATFORM_CONFIG.filter(
+        (item) => !existingIds.has(item.id),
+      );
+      const merged =
+        missingDefaults.length > 0
+          ? [...list, ...missingDefaults].sort((a, b) => a.sortOrder - b.sortOrder)
+          : list;
+      onData(merged, true);
     },
     (error) => {
       if (onError) onError(error);
