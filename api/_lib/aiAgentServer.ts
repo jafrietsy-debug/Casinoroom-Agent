@@ -121,9 +121,10 @@ export interface AiTrainingRule {
 
 export interface AiFreeplayAccount {
   id: string;
-  username: string;
-  password: string;
-  note: string;
+  message: string;
+  username?: string;
+  password?: string;
+  note?: string;
   used: boolean;
   claimedByPlayerId: string;
   claimedAt: string;
@@ -434,15 +435,53 @@ function slugifyGameId(name: string, index: number): string {
   return slug || `fp_game_${index + 1}`;
 }
 
-function sanitizeFreeplayAccount(raw: unknown, index: number): AiFreeplayAccount | null {
+function buildMessageFromLegacyAccount(
+  gameName: string,
+  username: string,
+  password: string,
+  note: string,
+  gameLink: string,
+  welcomeMessage: string,
+): string {
+  const lines: string[] = [
+    `Your ${gameName} Free Play Account is Ready!`,
+    '',
+    'Here are your login details:',
+    '',
+    `Game: ${gameName}`,
+    `Username: ${username}`,
+    `Password: ${password}`,
+  ];
+  if (note.trim()) lines.push(`Note: ${note.trim()}`);
+  if (gameLink.trim()) lines.push(`Game Link: ${gameLink.trim()}`);
+  lines.push('');
+  lines.push(welcomeMessage.trim() || DEFAULT_FREEPLAY_FOOTER_MESSAGE);
+  return lines.join('\n').slice(0, 2000);
+}
+
+function sanitizeFreeplayAccount(
+  raw: unknown,
+  index: number,
+  gameName: string,
+  gameLink: string,
+  welcomeMessage: string,
+): AiFreeplayAccount | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
+  const rawMessage = typeof obj.message === 'string' ? obj.message.trim().slice(0, 2000) : '';
   const username = typeof obj.username === 'string' ? obj.username.trim().slice(0, 120) : '';
   const password = typeof obj.password === 'string' ? obj.password.trim().slice(0, 120) : '';
-  if (!username || !password) return null;
+  const note = typeof obj.note === 'string' ? obj.note.trim().slice(0, 200) : '';
+
+  const message =
+    rawMessage ||
+    (username && password
+      ? buildMessageFromLegacyAccount(gameName, username, password, note, gameLink, welcomeMessage)
+      : '');
+  if (!message) return null;
+
   const rawId = typeof obj.id === 'string' ? obj.id.trim().replace(/[^a-zA-Z0-9_-]/g, '') : '';
   const id = rawId.slice(0, 48) || `fp_acc_${index + 1}_${crypto.randomBytes(3).toString('hex')}`;
-  const note = typeof obj.note === 'string' ? obj.note.trim().slice(0, 200) : '';
   const used = obj.used === true;
   const claimedByPlayerId =
     used && typeof obj.claimedByPlayerId === 'string'
@@ -452,6 +491,7 @@ function sanitizeFreeplayAccount(raw: unknown, index: number): AiFreeplayAccount
     used && typeof obj.claimedAt === 'string' ? obj.claimedAt.trim().slice(0, 64) : '';
   return {
     id,
+    message,
     username,
     password,
     note,
@@ -486,11 +526,17 @@ function sanitizeFreeplayGames(raw: unknown): AiFreeplayGame[] {
       typeof obj.keywords === 'string' ? obj.keywords.trim().slice(0, 240) : '';
     const keywords = rawKeywords || name.toLowerCase();
 
+    const gameLink = sanitizeSafeHttpUrl(obj.gameLink, 1000);
+    const welcomeMessage =
+      typeof obj.welcomeMessage === 'string'
+        ? obj.welcomeMessage.trim().slice(0, 600)
+        : DEFAULT_FREEPLAY_FOOTER_MESSAGE;
+
     const rawAccounts = Array.isArray(obj.accounts) ? obj.accounts : [];
     const accounts: AiFreeplayAccount[] = [];
     const seenAccIds = new Set<string>();
     for (let j = 0; j < rawAccounts.length && accounts.length < MAX_FREEPLAY_ACCOUNTS_PER_GAME; j += 1) {
-      const clean = sanitizeFreeplayAccount(rawAccounts[j], j);
+      const clean = sanitizeFreeplayAccount(rawAccounts[j], j, name, gameLink, welcomeMessage);
       if (!clean) continue;
       if (seenAccIds.has(clean.id)) {
         clean.id = `fp_acc_${crypto.randomBytes(4).toString('hex')}`;
@@ -504,11 +550,8 @@ function sanitizeFreeplayGames(raw: unknown): AiFreeplayGame[] {
       name,
       keywords,
       enabled: obj.enabled !== false,
-      gameLink: sanitizeSafeHttpUrl(obj.gameLink, 1000),
-      welcomeMessage:
-        typeof obj.welcomeMessage === 'string'
-          ? obj.welcomeMessage.trim().slice(0, 600)
-          : DEFAULT_FREEPLAY_FOOTER_MESSAGE,
+      gameLink,
+      welcomeMessage,
       accounts,
     });
   }
@@ -520,7 +563,7 @@ const FREEPLAY_INTENT_REGEX =
   /\b(free\s*play|freeplay|free\s+bonus|free\s+credit|free\s+account|free\s+id|free\s+trial|try\s+for\s+free|demo\s+account|free\s+coins?)\b/i;
 
 function getAvailableFreeplayGames(games: AiFreeplayGame[]): AiFreeplayGame[] {
-  return games.filter((g) => g.enabled && g.accounts.some((a) => !a.used));
+  return games.filter((g) => g.enabled && g.accounts.some((a) => !a.used && Boolean(a.message?.trim())));
 }
 
 function getGameMatchTokens(game: AiFreeplayGame): string[] {
@@ -535,6 +578,9 @@ function getGameMatchTokens(game: AiFreeplayGame): string[] {
   for (const kw of game.keywords.split(/[,;\n]+/)) {
     add(kw);
   }
+  // Helpful short aliases so "yolo" matches "YOLO 777" and "milkyway" matches "MilkyWay 777"
+  const stripped777 = normalizeMatchText(game.name).replace(/\s*777$/i, '').trim();
+  if (stripped777 && stripped777.length >= 3) add(stripped777);
   return [...tokens];
 }
 
@@ -594,32 +640,30 @@ function formatFreeplayGamesListMessage(
 
 function formatFreeplayAccountMessage(
   gameName: string,
-  account: { username: string; password: string; note?: string },
+  account: { message?: string; username?: string; password?: string; note?: string },
   gameLink: string,
   welcomeMessage: string,
   alreadyClaimed = false,
 ): string {
-  const header = alreadyClaimed
-    ? `You have already claimed your free play account! Here are your ${gameName} login details again:`
-    : `Your ${gameName} Free Play Account is ready!`;
-  const lines: string[] = [
-    header,
-    '',
-    `Username: ${account.username}`,
-    `Password: ${account.password}`,
-  ];
-  if (account.note?.trim()) {
-    lines.push(`Note: ${account.note.trim()}`);
+  const exactMessage =
+    account.message?.trim() ||
+    (account.username && account.password
+      ? buildMessageFromLegacyAccount(
+          gameName,
+          account.username,
+          account.password,
+          account.note || '',
+          gameLink,
+          welcomeMessage,
+        )
+      : '');
+  if (!alreadyClaimed) {
+    return exactMessage.slice(0, 2000);
   }
-  if (gameLink?.trim()) {
-    lines.push(`Game Link: ${gameLink.trim()}`);
-  }
-  const footer = alreadyClaimed
-    ? 'Each player can claim one free play account. Ready to deposit for more play? Just let us know your preferred payment method!'
-    : welcomeMessage.trim() || DEFAULT_FREEPLAY_FOOTER_MESSAGE;
-  lines.push('');
-  lines.push(footer);
-  return lines.join('\n').slice(0, 2000);
+  return `You have already claimed your free play account! Here are your ${gameName} details again:\n\n${exactMessage}\n\nEach player can claim one free play account. Ready to deposit for more play? Just let us know your preferred payment method!`.slice(
+    0,
+    2000,
+  );
 }
 
 type FreeplayIntentResult =
@@ -1794,9 +1838,10 @@ export async function handleAiAgentReply(
           if (freshClaimSnap.exists) {
             const existing = freshClaimSnap.data() || {};
             const existingGameName = String(existing.gameName || 'Free Play');
+            const existingMessage = String(existing.message || '').trim();
             const existingUsername = String(existing.username || '');
             const existingPassword = String(existing.password || '');
-            if (existingUsername && existingPassword) {
+            if (existingMessage || (existingUsername && existingPassword)) {
               tx.set(
                 stateRef,
                 {
@@ -1814,6 +1859,7 @@ export async function handleAiAgentReply(
                 text: formatFreeplayAccountMessage(
                   existingGameName,
                   {
+                    message: existingMessage,
                     username: existingUsername,
                     password: existingPassword,
                     note: String(existing.note || ''),
@@ -1863,7 +1909,7 @@ export async function handleAiAgentReply(
           );
           const targetGame = targetGameIdx >= 0 ? freshCfg.freeplayGames[targetGameIdx] : null;
           const unusedAccIdx = targetGame
-            ? targetGame.accounts.findIndex((a) => !a.used && a.username && a.password)
+            ? targetGame.accounts.findIndex((a) => !a.used && Boolean(a.message?.trim()))
             : -1;
 
           if (!targetGame || unusedAccIdx < 0) {
@@ -1895,8 +1941,15 @@ export async function handleAiAgentReply(
             };
           }
 
-          // Atomically claim the first unused account
+          // Atomically claim the first unused account message
           const chosenAcc = targetGame.accounts[unusedAccIdx];
+          const finalText = formatFreeplayAccountMessage(
+            targetGame.name,
+            chosenAcc,
+            targetGame.gameLink,
+            targetGame.welcomeMessage,
+            false,
+          );
           const claimedAtIso = new Date().toISOString();
           const updatedGames = freshCfg.freeplayGames.map((g, gIdx) => {
             if (gIdx !== targetGameIdx) return g;
@@ -1928,8 +1981,9 @@ export async function handleAiAgentReply(
             gameId: targetGame.id,
             gameName: targetGame.name,
             accountId: chosenAcc.id,
-            username: chosenAcc.username,
-            password: chosenAcc.password,
+            message: finalText,
+            username: chosenAcc.username || '',
+            password: chosenAcc.password || '',
             note: chosenAcc.note || '',
             gameLink: targetGame.gameLink || '',
             claimedAt: FieldValue.serverTimestamp(),
@@ -1949,13 +2003,7 @@ export async function handleAiAgentReply(
 
           return {
             handled: true,
-            text: formatFreeplayAccountMessage(
-              targetGame.name,
-              chosenAcc,
-              targetGame.gameLink,
-              targetGame.welcomeMessage,
-              false,
-            ),
+            text: finalText,
             matchedTitle: `Free Play Sent: ${targetGame.name}`,
             gameId: targetGame.id,
             mutatedPool: true,
@@ -2616,7 +2664,7 @@ export async function handleTestAiTrainingReply(
       };
     }
     const target = fpIntent.game;
-    const nextAcc = target.accounts.find((a) => !a.used && a.username && a.password);
+    const nextAcc = target.accounts.find((a) => !a.used && Boolean(a.message?.trim()));
     if (!nextAcc) {
       return {
         status: 200,

@@ -31,9 +31,10 @@ export interface AiTrainingRule {
 
 export interface AiFreeplayAccount {
   id: string;
-  username: string;
-  password: string;
-  note: string;
+  message: string;
+  username?: string;
+  password?: string;
+  note?: string;
   used: boolean;
   claimedByPlayerId: string;
   claimedAt: string;

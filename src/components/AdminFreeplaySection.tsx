@@ -1,12 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  Gift,
-  Plus,
-  RotateCcw,
-  Send,
-  Trash2,
-  UserPlus,
-} from 'lucide-react';
+import { Gift, Plus, RotateCcw, Send, Trash2 } from 'lucide-react';
 import { CENTRAL_PLATFORM_CONFIG } from '../config/platforms';
 import type {
   AiFreeplayAccount,
@@ -17,7 +10,7 @@ export const DEFAULT_FREEPLAY_INTRO_MESSAGE =
   'Free play is available on these games right now! Reply with the game name or number you want and I will send your free play account details immediately:';
 
 export const DEFAULT_FREEPLAY_FOOTER_MESSAGE =
-  'Good luck and have fun! Once you finish your free play, message us anytime if you would like to deposit and keep playing.';
+  'Enjoy your Free Play! Have fun and good luck!\n\nTEAM MILON GAMING HUB';
 
 const MAX_FREEPLAY_GAMES = 25;
 const MAX_FREEPLAY_ACCOUNTS_PER_GAME = 60;
@@ -48,40 +41,32 @@ function makeAccountId(): string {
   return `fp_acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function parseBulkAccounts(rawText: string): Array<{
-  username: string;
-  password: string;
-  note: string;
-}> {
-  const lines = rawText.split(/\r?\n/);
-  const parsed: Array<{ username: string; password: string; note: string }> = [];
+function buildDefaultKeywords(name: string): string {
+  const lower = name.trim().toLowerCase();
+  const compact = lower.replace(/\s+/g, '');
+  const parts = new Set<string>([lower]);
+  if (compact !== lower) parts.add(compact);
+  const stripped777 = lower.replace(/\s*777$/i, '').trim();
+  if (stripped777 && stripped777.length >= 3) parts.add(stripped777);
+  return [...parts].join(', ');
+}
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-
-    let parts: string[] = [];
-    if (trimmed.includes('|')) {
-      parts = trimmed.split('|').map((p) => p.trim());
-    } else if (trimmed.includes(',')) {
-      parts = trimmed.split(',').map((p) => p.trim());
-    } else if (trimmed.includes(':')) {
-      parts = trimmed.split(':').map((p) => p.trim());
-    } else if (trimmed.includes('\t')) {
-      parts = trimmed.split('\t').map((p) => p.trim());
-    } else {
-      parts = trimmed.split(/\s+/);
-    }
-
-    const username = (parts[0] || '').slice(0, 120);
-    const password = (parts[1] || '').slice(0, 120);
-    const note = parts.slice(2).join(' ').trim().slice(0, 200);
-    if (!username || !password) continue;
-
-    parsed.push({ username, password, note });
+function getAccountDisplayMessage(gameName: string, acc: AiFreeplayAccount): string {
+  if (typeof acc.message === 'string' && acc.message.length > 0) return acc.message;
+  if (acc.username && acc.password) {
+    return `🎮 Your Free Play Account is Ready! 🥳\n\nHere are your login details:\n\n🎯 Game: ${gameName}\n\n👤 Username: ${acc.username}\n🔑 Password: ${acc.password}${
+      acc.note ? `\n${acc.note}` : ''
+    }\n\nEnjoy your Free Play! ❤️ Have fun and good luck! 🍀\n\n👑 TEAM MILON GAMING HUB`;
   }
+  return '';
+}
 
-  return parsed;
+function makeSamplePlaceholder(gameName: string): string {
+  const shortTag = gameName
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 4) || 'gm';
+  return `🎮 Your Free Play Account is Ready! 🥳\n\nHere are your login details:\n\n🎯 Game: ${gameName}\n\n👤 Username: Player_${shortTag}1\n🔑 Password: 123456\n\nEnjoy your Free Play! ❤️ Have fun and good luck! 🍀\n\n👑 TEAM MILON GAMING HUB`;
 }
 
 export function AdminFreeplaySection({
@@ -92,216 +77,188 @@ export function AdminFreeplaySection({
   onMarkAccountReset,
   onPreview,
 }: AdminFreeplaySectionProps) {
-  const [selectedGameId, setSelectedGameId] = useState<string>('');
-  const [newGameName, setNewGameName] = useState('');
-  const [bulkInput, setBulkInput] = useState('');
-  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
-  const [singleUser, setSingleUser] = useState('');
-  const [singlePass, setSinglePass] = useState('');
-  const [singleNote, setSingleNote] = useState('');
+  // Always display all 13 hub games + any custom games the admin added
+  const allTabs = useMemo(() => {
+    const byId = new Map<string, AiFreeplayGame>();
+    for (const g of games) {
+      byId.set(g.id, g);
+    }
 
-  const activeGame = useMemo(() => {
-    if (games.length === 0) return null;
-    return games.find((g) => g.id === selectedGameId) || games[0];
-  }, [games, selectedGameId]);
+    const tabs: AiFreeplayGame[] = CENTRAL_PLATFORM_CONFIG.map((platform) => {
+      const existing = byId.get(platform.id);
+      if (existing) {
+        byId.delete(platform.id);
+        return existing;
+      }
+      return {
+        id: platform.id,
+        name: platform.name,
+        keywords: buildDefaultKeywords(platform.name),
+        enabled: true,
+        gameLink: platform.webUrl || platform.downloadUrl || '',
+        welcomeMessage: DEFAULT_FREEPLAY_FOOTER_MESSAGE,
+        accounts: [],
+      };
+    });
+
+    for (const custom of byId.values()) {
+      tabs.push(custom);
+    }
+    return tabs;
+  }, [games]);
+
+  const [selectedGameId, setSelectedGameId] = useState<string>(
+    CENTRAL_PLATFORM_CONFIG[0]?.id || '',
+  );
+  const [showAddCustom, setShowAddCustom] = useState(false);
+  const [customGameName, setCustomGameName] = useState('');
+
+  const activeGame = useMemo(
+    () => allTabs.find((g) => g.id === selectedGameId) || allTabs[0] || null,
+    [allTabs, selectedGameId],
+  );
+
+  const isCustomGame = useMemo(() => {
+    if (!activeGame) return false;
+    return !CENTRAL_PLATFORM_CONFIG.some((p) => p.id === activeGame.id);
+  }, [activeGame]);
 
   const totalUnused = useMemo(
     () =>
       games.reduce(
-        (sum, g) => sum + (g.enabled ? g.accounts.filter((a) => !a.used).length : 0),
+        (sum, g) =>
+          sum +
+          (g.enabled
+            ? g.accounts.filter((a) => !a.used && getAccountDisplayMessage(g.name, a).trim()).length
+            : 0),
         0,
       ),
     [games],
   );
   const totalAccounts = useMemo(
-    () => games.reduce((sum, g) => sum + g.accounts.length, 0),
+    () =>
+      games.reduce(
+        (sum, g) =>
+          sum + g.accounts.filter((a) => getAccountDisplayMessage(g.name, a).trim()).length,
+        0,
+      ),
+    [games],
+  );
+  const activeGamesCount = useMemo(
+    () =>
+      games.filter(
+        (g) =>
+          g.enabled &&
+          g.accounts.some((a) => !a.used && getAccountDisplayMessage(g.name, a).trim()),
+      ).length,
     [games],
   );
 
-  const quickAddSuggestions = useMemo(() => {
-    const existing = new Set(games.map((g) => g.name.trim().toLowerCase()));
-    return CENTRAL_PLATFORM_CONFIG.filter(
-      (p) => !existing.has(p.name.trim().toLowerCase()),
-    ).slice(0, 10);
-  }, [games]);
-
-  const handleAddGame = (rawName: string, defaultLink = '') => {
-    const name = rawName.trim().slice(0, 60);
-    if (!name || games.length >= MAX_FREEPLAY_GAMES) return;
-
-    const existingSameName = games.find(
-      (g) => g.name.trim().toLowerCase() === name.toLowerCase(),
-    );
-    if (existingSameName) {
-      setSelectedGameId(existingSameName.id);
-      setNewGameName('');
-      return;
-    }
-
-    let id = makeGameId(name);
-    const existingIds = new Set(games.map((g) => g.id));
-    while (existingIds.has(id)) {
-      id = `${id.slice(0, 32)}_${Math.random().toString(36).slice(2, 5)}`;
-    }
-
-    const compactAlias = name.toLowerCase().replace(/\s+/g, '');
-    const keywords =
-      compactAlias !== name.toLowerCase()
-        ? `${name.toLowerCase()}, ${compactAlias}`
-        : name.toLowerCase();
-
-    const nextGame: AiFreeplayGame = {
-      id,
-      name,
-      keywords,
-      enabled: true,
-      gameLink: defaultLink,
-      welcomeMessage: DEFAULT_FREEPLAY_FOOTER_MESSAGE,
-      accounts: [],
-    };
-    onChange({ freeplayGames: [...games, nextGame] });
-    setSelectedGameId(id);
-    setNewGameName('');
-    setBulkNotice(null);
+  const upsertGame = (target: AiFreeplayGame, patch: Partial<AiFreeplayGame>) => {
+    const exists = games.some((g) => g.id === target.id);
+    const updated: AiFreeplayGame = { ...target, ...patch };
+    const nextList = exists
+      ? games.map((g) => (g.id === target.id ? updated : g))
+      : [...games, updated];
+    onChange({ freeplayGames: nextList });
   };
 
-  const updateGame = (gameId: string, patch: Partial<AiFreeplayGame>) => {
-    onChange({
-      freeplayGames: games.map((g) => (g.id === gameId ? { ...g, ...patch } : g)),
-    });
-  };
-
-  const handleDeleteGame = (gameId: string) => {
-    const remaining = games.filter((g) => g.id !== gameId);
-    onChange({ freeplayGames: remaining });
-    setSelectedGameId(remaining[0]?.id || '');
-    setBulkNotice(null);
-  };
-
-  const handleBulkAdd = () => {
-    if (!activeGame) return;
-    const rows = parseBulkAccounts(bulkInput);
-    if (rows.length === 0) {
-      setBulkNotice('Paste at least one line in format: username:password');
-      return;
-    }
-
-    const existingUsers = new Set(
-      activeGame.accounts.map((a) => a.username.trim().toLowerCase()),
-    );
-    const remainingSlots = Math.max(
-      0,
-      MAX_FREEPLAY_ACCOUNTS_PER_GAME - activeGame.accounts.length,
-    );
-    const additions: AiFreeplayAccount[] = [];
-    let skippedDupes = 0;
-
-    for (const row of rows) {
-      if (additions.length >= remainingSlots) break;
-      const key = row.username.toLowerCase();
-      if (existingUsers.has(key)) {
-        skippedDupes += 1;
-        continue;
-      }
-      existingUsers.add(key);
-      additions.push({
-        id: makeAccountId(),
-        username: row.username,
-        password: row.password,
-        note: row.note,
-        used: false,
-        claimedByPlayerId: '',
-        claimedAt: '',
-      });
-    }
-
-    if (additions.length === 0) {
-      setBulkNotice(
-        remainingSlots === 0
-          ? `Maximum ${MAX_FREEPLAY_ACCOUNTS_PER_GAME} accounts reached for ${activeGame.name}.`
-          : 'All pasted usernames are already in this game list.',
-      );
-      return;
-    }
-
-    updateGame(activeGame.id, {
-      accounts: [...activeGame.accounts, ...additions],
-    });
-    setBulkInput('');
-    setBulkNotice(
-      `Added ${additions.length} account${additions.length === 1 ? '' : 's'} to ${activeGame.name}${
-        skippedDupes > 0 ? ` (${skippedDupes} duplicate skipped)` : ''
-      }. Click Save Training to activate.`,
-    );
-  };
-
-  const handleAddSingleAccount = () => {
-    if (!activeGame) return;
-    const u = singleUser.trim().slice(0, 120);
-    const p = singlePass.trim().slice(0, 120);
-    if (!u || !p) return;
-    if (activeGame.accounts.length >= MAX_FREEPLAY_ACCOUNTS_PER_GAME) {
-      setBulkNotice(`Maximum ${MAX_FREEPLAY_ACCOUNTS_PER_GAME} accounts per game.`);
-      return;
-    }
+  const handleAddAccountBox = (game: AiFreeplayGame) => {
+    if (game.accounts.length >= MAX_FREEPLAY_ACCOUNTS_PER_GAME) return;
     const nextAcc: AiFreeplayAccount = {
       id: makeAccountId(),
-      username: u,
-      password: p,
-      note: singleNote.trim().slice(0, 200),
+      message: '',
       used: false,
       claimedByPlayerId: '',
       claimedAt: '',
     };
-    updateGame(activeGame.id, {
-      accounts: [...activeGame.accounts, nextAcc],
-    });
-    setSingleUser('');
-    setSinglePass('');
-    setSingleNote('');
-    setBulkNotice(`Added account "${u}". Click Save Training to activate.`);
+    upsertGame(game, { accounts: [...game.accounts, nextAcc] });
   };
 
-  const handleResetAccount = (gameId: string, accountId: string) => {
-    onMarkAccountReset(gameId, accountId);
-    onChange({
-      freeplayGames: games.map((g) =>
-        g.id !== gameId
-          ? g
-          : {
-              ...g,
-              accounts: g.accounts.map((a) =>
-                a.id === accountId
-                  ? { ...a, used: false, claimedByPlayerId: '', claimedAt: '' }
-                  : a,
-              ),
-            },
+  const handleUpdateAccountMessage = (
+    game: AiFreeplayGame,
+    accountId: string,
+    message: string,
+  ) => {
+    const nextAccounts = game.accounts.map((a) =>
+      a.id === accountId ? { ...a, message } : a,
+    );
+    upsertGame(game, { accounts: nextAccounts });
+  };
+
+  const handleDeleteAccount = (game: AiFreeplayGame, accountId: string) => {
+    upsertGame(game, {
+      accounts: game.accounts.filter((a) => a.id !== accountId),
+    });
+  };
+
+  const handleResetAccount = (game: AiFreeplayGame, accountId: string) => {
+    onMarkAccountReset(game.id, accountId);
+    upsertGame(game, {
+      accounts: game.accounts.map((a) =>
+        a.id === accountId
+          ? { ...a, used: false, claimedByPlayerId: '', claimedAt: '' }
+          : a,
       ),
     });
   };
 
-  const handleDeleteAccount = (gameId: string, accountId: string) => {
-    onChange({
-      freeplayGames: games.map((g) =>
-        g.id !== gameId
-          ? g
-          : { ...g, accounts: g.accounts.filter((a) => a.id !== accountId) },
-      ),
+  const handleClearUsedAccounts = (game: AiFreeplayGame) => {
+    upsertGame(game, {
+      accounts: game.accounts.filter((a) => !a.used),
     });
   };
 
-  const handleClearUsedAccounts = (gameId: string) => {
-    onChange({
-      freeplayGames: games.map((g) =>
-        g.id !== gameId
-          ? g
-          : { ...g, accounts: g.accounts.filter((a) => !a.used) },
-      ),
-    });
+  const handleAddCustomGame = () => {
+    const name = customGameName.trim().slice(0, 60);
+    if (!name || games.length >= MAX_FREEPLAY_GAMES) return;
+    const existing = allTabs.find(
+      (g) => g.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      setSelectedGameId(existing.id);
+      setCustomGameName('');
+      setShowAddCustom(false);
+      return;
+    }
+    let id = makeGameId(name);
+    const ids = new Set(allTabs.map((g) => g.id));
+    while (ids.has(id)) {
+      id = `${id.slice(0, 32)}_${Math.random().toString(36).slice(2, 5)}`;
+    }
+    const created: AiFreeplayGame = {
+      id,
+      name,
+      keywords: buildDefaultKeywords(name),
+      enabled: true,
+      gameLink: '',
+      welcomeMessage: DEFAULT_FREEPLAY_FOOTER_MESSAGE,
+      accounts: [
+        {
+          id: makeAccountId(),
+          message: '',
+          used: false,
+          claimedByPlayerId: '',
+          claimedAt: '',
+        },
+      ],
+    };
+    onChange({ freeplayGames: [...games, created] });
+    setSelectedGameId(id);
+    setCustomGameName('');
+    setShowAddCustom(false);
+  };
+
+  const handleDeleteCustomGame = (gameId: string) => {
+    const remaining = games.filter((g) => g.id !== gameId);
+    onChange({ freeplayGames: remaining });
+    setSelectedGameId(CENTRAL_PLATFORM_CONFIG[0]?.id || remaining[0]?.id || '');
   };
 
   const activeUnused = activeGame
-    ? activeGame.accounts.filter((a) => !a.used).length
+    ? activeGame.accounts.filter(
+        (a) => !a.used && getAccountDisplayMessage(activeGame.name, a).trim(),
+      ).length
     : 0;
   const activeUsed = activeGame
     ? activeGame.accounts.filter((a) => a.used).length
@@ -315,11 +272,11 @@ export function AdminFreeplaySection({
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <Gift className="w-4 h-4 text-emerald-400" />
             <span>
-              Free Play Accounts — Auto-Send ({games.length} Games · {totalUnused}/{totalAccounts} Ready)
+              Free Play Accounts — Auto-Send ({activeGamesCount} Games Active · {totalUnused}/{totalAccounts} Ready)
             </span>
           </h3>
           <p className="text-xs text-[#A5A0BD] mt-0.5">
-            Add free play games and pre-load 15–20+ accounts per game. When a new player asks for free play, the AI lists available games first; once they pick a game, it sends one unused account instantly and marks it used (1 free play per player).
+            Click any game below, paste your full ready-to-send account message, and tap <strong>+ Add Account</strong> for more (15–20+ per game). Players get 1 account instantly and it is marked <strong>Sent</strong> automatically.
           </p>
         </div>
 
@@ -346,390 +303,277 @@ export function AdminFreeplaySection({
         </div>
       </div>
 
-      {/* Intro message */}
-      <div>
-        <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
-          Message Sent When Listing Available Free Play Games
-        </label>
+      {/* All 13 Games Tabs Row */}
+      <div className="flex flex-wrap gap-2">
+        {allTabs.map((g) => {
+          const ready = g.accounts.filter(
+            (a) => !a.used && getAccountDisplayMessage(g.name, a).trim(),
+          ).length;
+          const total = g.accounts.filter((a) =>
+            getAccountDisplayMessage(g.name, a).trim(),
+          ).length;
+          const isSelected = activeGame?.id === g.id;
+          return (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => setSelectedGameId(g.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                isSelected
+                  ? 'border-emerald-400 bg-emerald-500/18 text-emerald-200'
+                  : 'border-white/12 bg-[#0D0B18]/80 text-[#D6D2E6] hover:border-white/30 hover:text-white'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  !g.enabled || total === 0
+                    ? 'bg-[#64748B]'
+                    : ready > 3
+                      ? 'bg-emerald-400'
+                      : ready > 0
+                        ? 'bg-amber-400'
+                        : 'bg-red-400'
+                }`}
+              />
+              <span>{g.name}</span>
+              {total > 0 && (
+                <span className="text-[10px] font-mono opacity-80">
+                  ({ready}/{total})
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        {allTabs.length < MAX_FREEPLAY_GAMES && (
+          <button
+            type="button"
+            onClick={() => setShowAddCustom((v) => !v)}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold border border-dashed border-white/20 text-[#A5A0BD] hover:border-emerald-400/50 hover:text-emerald-200 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Other Game</span>
+          </button>
+        )}
+      </div>
+
+      {showAddCustom && (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={customGameName}
+            onChange={(e) => setCustomGameName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddCustomGame();
+              }
+            }}
+            maxLength={60}
+            placeholder="Enter custom game name..."
+            className="flex-1 rounded-xl bg-[#0D0B18] border border-white/15 px-3.5 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60"
+          />
+          <button
+            type="button"
+            disabled={!customGameName.trim()}
+            onClick={handleAddCustomGame}
+            className="milon-btn-gold px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            Add Game
+          </button>
+        </div>
+      )}
+
+      {/* Selected Game Editor — Simple Message Boxes + Add Account Button */}
+      {activeGame && (
+        <div className="rounded-xl border border-white/12 bg-[#0D0B18]/85 p-4 space-y-4">
+          {/* Selected Game Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-white">{activeGame.name}</p>
+              <p className="text-[11px] text-[#A5A0BD]">
+                {activeUnused} ready to send · {activeUsed} already sent
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeUsed > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleClearUsedAccounts(activeGame)}
+                  className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/5 text-[11px] font-semibold text-[#B8B4CC] hover:text-red-300 hover:border-red-400/30 transition-colors cursor-pointer"
+                >
+                  Clear Sent ({activeUsed})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onPreview(`${activeGame.name} free play`)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer"
+              >
+                <Send className="w-3 h-3" />
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  upsertGame(activeGame, { enabled: !activeGame.enabled })
+                }
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  activeGame.enabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                    : 'bg-white/10 text-[#B8B4CC] border border-white/15'
+                }`}
+              >
+                {activeGame.enabled ? 'ON' : 'OFF'}
+              </button>
+              {isCustomGame && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCustomGame(activeGame.id)}
+                  aria-label={`Delete ${activeGame.name}`}
+                  className="p-1.5 rounded-lg border border-red-400/30 bg-red-500/10 text-red-200 hover:bg-red-500/20 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Account Message Boxes */}
+          <div className="space-y-3">
+            {activeGame.accounts.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-emerald-300">
+                    Account #1 — Ready
+                  </span>
+                  <span className="text-[11px] text-[#8E89A6]">
+                    Paste your full message below
+                  </span>
+                </div>
+                <textarea
+                  rows={7}
+                  maxLength={2000}
+                  value=""
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    if (!text) return;
+                    const firstAcc: AiFreeplayAccount = {
+                      id: makeAccountId(),
+                      message: text,
+                      used: false,
+                      claimedByPlayerId: '',
+                      claimedAt: '',
+                    };
+                    upsertGame(activeGame, { accounts: [firstAcc] });
+                  }}
+                  placeholder={makeSamplePlaceholder(activeGame.name)}
+                  className="w-full rounded-lg bg-[#090812] border border-white/12 px-3.5 py-2.5 text-xs text-white placeholder:text-[#65607D] focus:outline-none focus:border-emerald-400/60 resize-y leading-relaxed"
+                />
+              </div>
+            ) : (
+              activeGame.accounts.map((acc, index) => {
+                const displayText = getAccountDisplayMessage(activeGame.name, acc);
+                return (
+                  <div
+                    key={acc.id}
+                    className={`rounded-xl border p-3.5 space-y-2 transition-colors ${
+                      acc.used
+                        ? 'border-white/10 bg-black/20 opacity-65'
+                        : 'border-emerald-400/20 bg-black/30'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[11px] font-bold ${
+                            acc.used ? 'text-[#94A3B8]' : 'text-emerald-300'
+                          }`}
+                        >
+                          Account #{index + 1} — {acc.used ? 'Sent' : 'Ready'}
+                        </span>
+                        {acc.used && acc.claimedByPlayerId && (
+                          <span className="text-[10px] font-mono text-[#8E89A6]">
+                            → {acc.claimedByPlayerId.slice(0, 14)}…
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {acc.used && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetAccount(activeGame, acc.id)}
+                            title="Mark Ready again"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#C4C0D8] hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reset</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAccount(activeGame, acc.id)}
+                          aria-label={`Delete account #${index + 1}`}
+                          className="p-1.5 rounded-lg text-[#B8B4CC] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={6}
+                      maxLength={2000}
+                      value={displayText}
+                      onChange={(e) =>
+                        handleUpdateAccountMessage(activeGame, acc.id, e.target.value)
+                      }
+                      placeholder={makeSamplePlaceholder(activeGame.name)}
+                      className="w-full rounded-lg bg-[#090812] border border-white/12 px-3.5 py-2.5 text-xs text-white placeholder:text-[#65607D] focus:outline-none focus:border-emerald-400/60 resize-y leading-relaxed"
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Add Account Button (matching user sketch!) */}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-[#8E89A6]">
+              {activeGame.accounts.length}/{MAX_FREEPLAY_ACCOUNTS_PER_GAME} accounts saved for {activeGame.name}
+            </p>
+            <button
+              type="button"
+              onClick={() => handleAddAccountBox(activeGame)}
+              disabled={activeGame.accounts.length >= MAX_FREEPLAY_ACCOUNTS_PER_GAME}
+              className="milon-btn-gold inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add account</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Optional intro line shown when player just says "freeplay" */}
+      <details className="rounded-xl border border-white/10 bg-black/20 px-3.5 py-2.5">
+        <summary className="text-[11px] font-semibold text-[#C4C0D8] cursor-pointer select-none">
+          Game List Message (optional — shown when a player asks &ldquo;freeplay&rdquo; without picking a game)
+        </summary>
         <textarea
           value={introMessage}
           onChange={(e) => onChange({ freeplayIntroMessage: e.target.value })}
           rows={2}
           maxLength={600}
           placeholder={DEFAULT_FREEPLAY_INTRO_MESSAGE}
-          className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60 resize-y"
+          className="mt-2.5 w-full rounded-lg bg-[#090812] border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60 resize-y"
         />
-      </div>
-
-      {/* Add New Game Bar */}
-      <div className="space-y-2">
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            value={newGameName}
-            onChange={(e) => setNewGameName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleAddGame(newGameName);
-              }
-            }}
-            maxLength={60}
-            placeholder="Add new free play game (e.g. Ultra Panda, Juwa, Fire Kirin)"
-            className="flex-1 rounded-xl bg-[#0D0B18] border border-white/15 px-3.5 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60"
-          />
-          <button
-            type="button"
-            disabled={!newGameName.trim() || games.length >= MAX_FREEPLAY_GAMES}
-            onClick={() => handleAddGame(newGameName)}
-            className="milon-btn-gold inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Game</span>
-          </button>
-        </div>
-
-        {quickAddSuggestions.length > 0 && games.length < MAX_FREEPLAY_GAMES && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[#8E89A6] mr-1">Quick add:</span>
-            {quickAddSuggestions.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => handleAddGame(p.name, p.webUrl || p.downloadUrl || '')}
-                className="px-2.5 py-1 rounded-lg border border-white/12 bg-white/5 hover:border-emerald-400/45 hover:text-emerald-200 text-[11px] font-semibold text-[#C4C0D8] transition-colors cursor-pointer"
-              >
-                + {p.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Games Tabs */}
-      {games.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-white/15 bg-[#0D0B18]/60 p-6 text-center text-xs text-[#B8B4CC]">
-          No free play games added yet. Click any <strong>Quick add</strong> button above or type a game name to start loading 15–20+ accounts.
-        </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap gap-2">
-            {games.map((g) => {
-              const unused = g.accounts.filter((a) => !a.used).length;
-              const isSelected = activeGame?.id === g.id;
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedGameId(g.id);
-                    setBulkNotice(null);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'border-emerald-400 bg-emerald-500/18 text-emerald-200'
-                      : 'border-white/12 bg-[#0D0B18]/80 text-[#D6D2E6] hover:border-white/30 hover:text-white'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      !g.enabled
-                        ? 'bg-[#64748B]'
-                        : unused > 3
-                          ? 'bg-emerald-400'
-                          : unused > 0
-                            ? 'bg-amber-400'
-                            : 'bg-red-400'
-                    }`}
-                  />
-                  <span>{g.name}</span>
-                  <span className="text-[10px] font-mono opacity-80">
-                    ({unused}/{g.accounts.length})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {activeGame && (
-            <div className="rounded-xl border border-white/12 bg-[#0D0B18]/85 p-4 space-y-4">
-              {/* Selected Game Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-white">{activeGame.name}</p>
-                  <p className="text-[11px] text-[#A5A0BD]">
-                    {activeUnused} unused ready · {activeUsed} already sent
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onPreview(`${activeGame.name} free play`)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer"
-                  >
-                    <Send className="w-3 h-3" />
-                    <span>Preview</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateGame(activeGame.id, { enabled: !activeGame.enabled })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                      activeGame.enabled
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                        : 'bg-white/10 text-[#B8B4CC] border border-white/15'
-                    }`}
-                  >
-                    {activeGame.enabled ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteGame(activeGame.id)}
-                    aria-label={`Delete ${activeGame.name}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-400/30 bg-red-500/10 text-[11px] font-semibold text-red-200 hover:bg-red-500/20 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Game</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Game Settings */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
-                    Game Name
-                  </label>
-                  <input
-                    type="text"
-                    value={activeGame.name}
-                    onChange={(e) =>
-                      updateGame(activeGame.id, { name: e.target.value })
-                    }
-                    maxLength={60}
-                    className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-400/60"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
-                    Matching Keywords (comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={activeGame.keywords}
-                    onChange={(e) =>
-                      updateGame(activeGame.id, { keywords: e.target.value })
-                    }
-                    maxLength={240}
-                    placeholder="e.g. ultra panda, ultrapanda, up"
-                    className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
-                  Game Play / Download Link (Optional)
-                </label>
-                <input
-                  type="url"
-                  value={activeGame.gameLink}
-                  onChange={(e) =>
-                    updateGame(activeGame.id, { gameLink: e.target.value })
-                  }
-                  maxLength={1000}
-                  placeholder="https://..."
-                  className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-[#C4C0D8] mb-1">
-                  Footer Message Sent With Account Details
-                </label>
-                <textarea
-                  value={activeGame.welcomeMessage}
-                  onChange={(e) =>
-                    updateGame(activeGame.id, { welcomeMessage: e.target.value })
-                  }
-                  rows={2}
-                  maxLength={600}
-                  placeholder={DEFAULT_FREEPLAY_FOOTER_MESSAGE}
-                  className="w-full rounded-lg bg-black/35 border border-white/12 px-3 py-2 text-xs text-white placeholder:text-[#6E6A85] focus:outline-none focus:border-emerald-400/60 resize-y"
-                />
-              </div>
-
-              {/* Bulk Paste 15-20+ Accounts */}
-              <div className="rounded-xl border border-emerald-400/20 bg-black/25 p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>
-                      Bulk Add Accounts (Up to {MAX_FREEPLAY_ACCOUNTS_PER_GAME} per game)
-                    </span>
-                  </p>
-                  <span className="text-[11px] text-[#8E89A6]">
-                    Format: username:password (one per line)
-                  </span>
-                </div>
-                <textarea
-                  value={bulkInput}
-                  onChange={(e) => setBulkInput(e.target.value)}
-                  rows={4}
-                  placeholder={'player01:pass1234\nplayer02:pass5678\nplayer03:pass9999:$5 freeplay'}
-                  className="w-full rounded-lg bg-[#090812] border border-white/12 px-3 py-2 text-xs font-mono text-white placeholder:text-[#5F5A75] focus:outline-none focus:border-emerald-400/60 resize-y"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-[#9E99B5]">
-                    Supports <code className="text-emerald-200">:</code>,{' '}
-                    <code className="text-emerald-200">,</code>,{' '}
-                    <code className="text-emerald-200">|</code>, or spaces (optional 3rd note field).
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleBulkAdd}
-                    disabled={
-                      !bulkInput.trim() ||
-                      activeGame.accounts.length >= MAX_FREEPLAY_ACCOUNTS_PER_GAME
-                    }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Accounts</span>
-                  </button>
-                </div>
-
-                {/* Single quick-add row */}
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2 border-t border-white/10">
-                  <input
-                    type="text"
-                    value={singleUser}
-                    onChange={(e) => setSingleUser(e.target.value)}
-                    placeholder="Username"
-                    maxLength={120}
-                    className="rounded-lg bg-[#090812] border border-white/12 px-2.5 py-1.5 text-xs text-white placeholder:text-[#5F5A75] focus:outline-none focus:border-emerald-400/60"
-                  />
-                  <input
-                    type="text"
-                    value={singlePass}
-                    onChange={(e) => setSinglePass(e.target.value)}
-                    placeholder="Password"
-                    maxLength={120}
-                    className="rounded-lg bg-[#090812] border border-white/12 px-2.5 py-1.5 text-xs text-white placeholder:text-[#5F5A75] focus:outline-none focus:border-emerald-400/60"
-                  />
-                  <input
-                    type="text"
-                    value={singleNote}
-                    onChange={(e) => setSingleNote(e.target.value)}
-                    placeholder="Optional note"
-                    maxLength={200}
-                    className="rounded-lg bg-[#090812] border border-white/12 px-2.5 py-1.5 text-xs text-white placeholder:text-[#5F5A75] focus:outline-none focus:border-emerald-400/60"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddSingleAccount}
-                    disabled={
-                      !singleUser.trim() ||
-                      !singlePass.trim() ||
-                      activeGame.accounts.length >= MAX_FREEPLAY_ACCOUNTS_PER_GAME
-                    }
-                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs font-semibold text-white hover:bg-white/15 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add One</span>
-                  </button>
-                </div>
-
-                {bulkNotice && (
-                  <p className="text-[11px] text-emerald-300">{bulkNotice}</p>
-                )}
-              </div>
-
-              {/* Accounts List */}
-              {activeGame.accounts.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-[#D6D2E6]">
-                      Saved Accounts ({activeGame.accounts.length}/{MAX_FREEPLAY_ACCOUNTS_PER_GAME})
-                    </p>
-                    {activeUsed > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleClearUsedAccounts(activeGame.id)}
-                        className="text-[11px] font-semibold text-[#A5A0BD] hover:text-red-300 transition-colors cursor-pointer"
-                      >
-                        Clear {activeUsed} Sent Account{activeUsed === 1 ? '' : 's'}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="max-h-64 overflow-y-auto rounded-xl border border-white/10 divide-y divide-white/10 bg-black/30">
-                    {activeGame.accounts.map((acc) => (
-                      <div
-                        key={acc.id}
-                        className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2 text-xs ${
-                          acc.used ? 'opacity-60' : ''
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                          <span
-                            className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${
-                              acc.used ? 'text-[#94A3B8]' : 'text-emerald-400'
-                            }`}
-                          >
-                            {acc.used ? 'Sent' : 'Ready'}
-                          </span>
-                          <span className="font-mono text-white truncate">
-                            {acc.username}
-                          </span>
-                          <span className="font-mono text-[#C4C0D8] truncate">
-                            / {acc.password}
-                          </span>
-                          {acc.note && (
-                            <span className="text-[11px] text-[#FFE599] truncate">
-                              ({acc.note})
-                            </span>
-                          )}
-                          {acc.used && acc.claimedByPlayerId && (
-                            <span className="text-[10px] text-[#8E89A6] font-mono truncate">
-                              → {acc.claimedByPlayerId.slice(0, 14)}…
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {acc.used && (
-                            <button
-                              type="button"
-                              onClick={() => handleResetAccount(activeGame.id, acc.id)}
-                              title="Mark account Ready again"
-                              className="p-1.5 rounded-lg text-[#B8B4CC] hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAccount(activeGame.id, acc.id)}
-                            aria-label={`Delete account ${acc.username}`}
-                            className="p-1.5 rounded-lg text-[#B8B4CC] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
+      </details>
 
       <p className="text-[11px] text-[#9E99B5]">
-        Remember to click <strong className="text-[#FFD24A]">Save Training</strong> at the top after adding games or accounts so changes go live immediately.
+        Remember to click <strong className="text-[#FFD24A]">Save Training</strong> at the top after adding or editing account messages so changes go live immediately.
       </p>
     </div>
   );
