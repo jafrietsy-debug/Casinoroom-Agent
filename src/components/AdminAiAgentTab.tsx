@@ -13,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
@@ -37,6 +38,10 @@ import {
   AdminFreeplaySection,
   DEFAULT_FREEPLAY_INTRO_MESSAGE,
 } from './AdminFreeplaySection';
+import {
+  AdminDepositAccountsSection,
+  DEFAULT_DEPOSIT_INTRO_MESSAGE,
+} from './AdminDepositAccountsSection';
 import { renderFormattedText } from './MessageBubble';
 
 const DEFAULT_SCREENSHOT_REMINDER =
@@ -151,6 +156,9 @@ const DEFAULT_CONFIG: AiTrainingConfig = {
   freeplayEnabled: true,
   freeplayIntroMessage: DEFAULT_FREEPLAY_INTRO_MESSAGE,
   freeplayGames: [],
+  depositEnabled: true,
+  depositIntroMessage: DEFAULT_DEPOSIT_INTRO_MESSAGE,
+  depositGames: [],
 };
 
 const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
@@ -248,6 +256,12 @@ export function AdminAiAgentTab() {
           res.config.freeplayIntroMessage || DEFAULT_FREEPLAY_INTRO_MESSAGE,
         freeplayGames: Array.isArray(res.config.freeplayGames)
           ? res.config.freeplayGames
+          : [],
+        depositEnabled: res.config.depositEnabled !== false,
+        depositIntroMessage:
+          res.config.depositIntroMessage || DEFAULT_DEPOSIT_INTRO_MESSAGE,
+        depositGames: Array.isArray(res.config.depositGames)
+          ? res.config.depositGames
           : [],
       });
       setResetFreeplayKeys([]);
@@ -413,11 +427,17 @@ export function AdminAiAgentTab() {
         freeplayGames: Array.isArray(saved.freeplayGames)
           ? saved.freeplayGames
           : [],
+        depositEnabled: saved.depositEnabled !== false,
+        depositIntroMessage:
+          saved.depositIntroMessage || DEFAULT_DEPOSIT_INTRO_MESSAGE,
+        depositGames: Array.isArray(saved.depositGames)
+          ? saved.depositGames
+          : [],
       });
       setResetFreeplayKeys([]);
       setDirty(false);
       setSaveNotice(
-        'AI Agent training, payment methods & free play accounts saved and active immediately.',
+        'AI Agent training, payment methods, free play & deposit accounts saved and active immediately.',
       );
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save AI training.');
@@ -985,6 +1005,15 @@ export function AdminAiAgentTab() {
             onPreview={(msg) => void handleRunTest(msg)}
           />
 
+          {/* Deposit / New Game Accounts Auto-Send */}
+          <AdminDepositAccountsSection
+            enabled={config.depositEnabled}
+            introMessage={config.depositIntroMessage}
+            games={config.depositGames}
+            onChange={(patch) => updateConfig(patch)}
+            onPreview={(msg) => void handleRunTest(msg)}
+          />
+
           {/* General Instructions */}
           <div className="milon-glass rounded-2xl p-5 space-y-4">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1241,6 +1270,11 @@ export function AdminAiAgentTab() {
                           <>
                             <Gift className="w-3 h-3 text-emerald-400" />
                             <span className="text-emerald-300">Free Play</span>
+                          </>
+                        ) : testResult.mode === 'deposit_account' ? (
+                          <>
+                            <Wallet className="w-3 h-3 text-[#FFD24A]" />
+                            <span className="text-[#FFD24A]">Deposit Account</span>
                           </>
                         ) : testResult.mode === 'instant' ? (
                           <>

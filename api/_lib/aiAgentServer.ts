@@ -28,6 +28,8 @@ const MAX_FREEPLAY_ACCOUNTS_PER_GAME = 60;
 const FREEPLAY_CHOICE_WINDOW_MS = 30 * 60 * 1000;
 const FREEPLAY_CLAIMS_COLLECTION = 'ai_freeplay_claims';
 const FREEPLAY_USED_HASHES_COLLECTION = 'ai_freeplay_used_accounts';
+const DEPOSIT_CLAIMS_COLLECTION = 'ai_deposit_claims';
+const DEPOSIT_USED_HASHES_COLLECTION = 'ai_deposit_used_accounts';
 const FREEPLAY_MIN_DELIVERY_DELAY_MS = 4000;
 const FREEPLAY_MAX_DELIVERY_DELAY_MS = 7500;
 const FREEPLAY_DELIVERY_GUARD_MS = 15_000;
@@ -150,6 +152,9 @@ export const DEFAULT_FREEPLAY_INTRO_MESSAGE =
 export const DEFAULT_FREEPLAY_FOOTER_MESSAGE =
   'Good luck and have fun! Once you finish your free play, message us anytime if you would like to deposit and keep playing.';
 
+export const DEFAULT_DEPOSIT_INTRO_MESSAGE =
+  'Deposit accounts are ready on these games! Reply with the game name or number you want to deposit on and I will send your account details right away:';
+
 export interface AiTrainingConfig {
   enabled: boolean;
   replyScope: AiReplyScope;
@@ -166,6 +171,9 @@ export interface AiTrainingConfig {
   freeplayEnabled: boolean;
   freeplayIntroMessage: string;
   freeplayGames: AiFreeplayGame[];
+  depositEnabled: boolean;
+  depositIntroMessage: string;
+  depositGames: AiFreeplayGame[];
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -188,6 +196,9 @@ export const DEFAULT_AI_TRAINING_CONFIG: AiTrainingConfig = {
   freeplayEnabled: true,
   freeplayIntroMessage: DEFAULT_FREEPLAY_INTRO_MESSAGE,
   freeplayGames: [],
+  depositEnabled: true,
+  depositIntroMessage: DEFAULT_DEPOSIT_INTRO_MESSAGE,
+  depositGames: [],
 };
 
 export interface AiReplyResult {
@@ -197,10 +208,11 @@ export interface AiReplyResult {
   reason?: string;
   replyNumber?: number;
   messageId?: string;
-  replyMode?: 'instant' | 'ai' | 'payment_method' | 'freeplay';
+  replyMode?: 'instant' | 'ai' | 'payment_method' | 'freeplay' | 'deposit_account';
   matchedRuleTitle?: string;
   paymentMethodId?: AiPaymentMethodId;
   freeplayGameId?: string;
+  depositGameId?: string;
   latencyMs?: number;
   code?: string;
   error?: string;
@@ -214,6 +226,9 @@ interface AiAgentStateDoc {
   awaitingFreeplayGameChoice?: boolean;
   awaitingFreeplayGameIds?: string[];
   awaitingFreeplayAt?: Timestamp | Date;
+  awaitingDepositGameChoice?: boolean;
+  awaitingDepositGameIds?: string[];
+  awaitingDepositAt?: Timestamp | Date;
   lastReplyAt?: Timestamp | Date;
   updatedAt?: Timestamp | Date;
 }
@@ -820,6 +835,134 @@ function detectFreeplayIntent(
   return { kind: 'none' };
 }
 
+const DEPOSIT_ACCOUNT_INTENT_REGEX =
+  /\b(deposit|deposite|load|recharge|top\s*up|add\s+money|add\s+funds|new\s+account|new\s+id|game\s+account|game\s+id|create\s+account|create\s+id|make\s+account|sign\s*up|register|id\s+banwani|account\s+chahiye|deposit\s+karna)\b/i;
+
+const DEPOSIT_GENERAL_QUESTION_REGEX =
+  /\b(how\s+to\s+deposit|how\s+do\s+i\s+deposit|how\s+to\s+pay|what\s+payment|which\s+payment|payment\s+methods?|deposit\s+methods?|how\s+does\s+deposit)\b/i;
+
+const DEPOSIT_CONTEXT_CUE_REGEX =
+  /\b(deposit\s+account|ready\s+for\s+deposit|to\s+deposit\s+on|deposit\s+accounts?\s+are\s+ready)\b/i;
+
+function buildDepositHoldingMessage(gameName: string): string {
+  return `Awesome! 🎮 To get your ${gameName} account ready for deposit, please give us just a moment while our team sets it up for you. 😊❤️`;
+}
+
+function formatDepositGamesListMessage(
+  availableGames: AiFreeplayGame[],
+  introMessage: string,
+): string {
+  if (availableGames.length === 0) {
+    return 'Deposit accounts are temporarily out of stock right now. Please message our live Admin team and they will set up your account shortly!';
+  }
+  const intro = introMessage.trim() || DEFAULT_DEPOSIT_INTRO_MESSAGE;
+  const lines = availableGames.map((g, idx) => `${idx + 1}. ${g.name}`);
+  return `${intro}\n\n${lines.join('\n')}`.slice(0, 1800);
+}
+
+function detectPendingDepositGameFromHistory(
+  historyDocs: FirebaseFirestore.QueryDocumentSnapshot[],
+  enabledGames: AiFreeplayGame[],
+  latestPlayerMsgId?: string,
+  platformContext?: string,
+): { hasCue: boolean; game: AiFreeplayGame | null } {
+  let hasCue = false;
+  let inspectedAdmin = 0;
+
+  for (const doc of historyDocs) {
+    if (doc.id === latestPlayerMsgId) continue;
+    const d = doc.data();
+    const text = typeof d.text === 'string' ? d.text.trim() : '';
+    if (!text) continue;
+
+    if (d.sender === 'admin') {
+      inspectedAdmin += 1;
+      if (DEPOSIT_CONTEXT_CUE_REGEX.test(text)) {
+        hasCue = true;
+        const sentences = text
+          .split(/(?<=[.!?])\s+|\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (let i = sentences.length - 1; i >= 0; i -= 1) {
+          const hits = findAllMatchingFreeplayGames(sentences[i], enabledGames);
+          if (hits.length === 1) return { hasCue: true, game: hits[0] };
+        }
+        const allHits = findAllMatchingFreeplayGames(text, enabledGames);
+        if (allHits.length === 1) return { hasCue: true, game: allHits[0] };
+      }
+      if (inspectedAdmin >= 3) break;
+    } else if (d.sender === 'player' && DEPOSIT_ACCOUNT_INTENT_REGEX.test(text)) {
+      hasCue = true;
+      const hit = matchFreeplayGameFromText(text, enabledGames);
+      if (hit) return { hasCue: true, game: hit };
+    }
+  }
+
+  if (hasCue && platformContext) {
+    const ctxHit = matchFreeplayGameFromText(platformContext, enabledGames);
+    if (ctxHit) return { hasCue: true, game: ctxHit };
+  }
+  return { hasCue, game: null };
+}
+
+function detectDepositAccountIntent(
+  messageText: string,
+  config: AiTrainingConfig,
+  awaitingChoice: boolean,
+  offeredGameIds?: string[],
+  historyFallback?: { hasCue: boolean; game: AiFreeplayGame | null },
+): FreeplayIntentResult {
+  if (!config.depositEnabled || config.depositGames.length === 0) {
+    return { kind: 'none' };
+  }
+  const trimmed = messageText.trim();
+  if (!trimmed) return { kind: 'none' };
+  if (
+    CASHOUT_INTENT_REGEX.test(trimmed) ||
+    ALREADY_PAID_INTENT_REGEX.test(trimmed) ||
+    FREEPLAY_INTENT_REGEX.test(trimmed) ||
+    DEPOSIT_GENERAL_QUESTION_REGEX.test(trimmed)
+  ) {
+    return { kind: 'none' };
+  }
+
+  const enabledGames = config.depositGames.filter((g) => g.enabled);
+  if (enabledGames.length === 0) return { kind: 'none' };
+
+  const asksDeposit = DEPOSIT_ACCOUNT_INTENT_REGEX.test(trimmed);
+  const isConfirmation = FREEPLAY_CONFIRM_REGEX.test(trimmed);
+  const matchedGame = matchFreeplayGameFromText(
+    trimmed,
+    enabledGames,
+    awaitingChoice ? offeredGameIds : undefined,
+  );
+
+  if (asksDeposit && matchedGame) {
+    return { kind: 'game', game: matchedGame, explicitlyRequested: true };
+  }
+  if ((awaitingChoice || historyFallback?.hasCue) && matchedGame) {
+    return { kind: 'game', game: matchedGame, explicitlyRequested: false };
+  }
+  if (isConfirmation) {
+    if (historyFallback?.game) {
+      return { kind: 'game', game: historyFallback.game, explicitlyRequested: false };
+    }
+    if (awaitingChoice && offeredGameIds && offeredGameIds.length === 1) {
+      const onlyOffered = enabledGames.find((g) => g.id === offeredGameIds[0]);
+      if (onlyOffered) {
+        return { kind: 'game', game: onlyOffered, explicitlyRequested: false };
+      }
+    }
+    if (awaitingChoice || historyFallback?.hasCue) {
+      return { kind: 'list' };
+    }
+  }
+  if (asksDeposit) {
+    return { kind: 'list' };
+  }
+  return { kind: 'none' };
+}
+
 export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const rawMax = Number(obj.maxReplies);
@@ -854,6 +997,12 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
       ? obj.freeplayIntroMessage.trim().slice(0, 600)
       : DEFAULT_FREEPLAY_INTRO_MESSAGE;
   const freeplayGames = sanitizeFreeplayGames(obj.freeplayGames);
+  const depositEnabled = obj.depositEnabled !== false;
+  const depositIntroMessage =
+    typeof obj.depositIntroMessage === 'string' && obj.depositIntroMessage.trim()
+      ? obj.depositIntroMessage.trim().slice(0, 600)
+      : DEFAULT_DEPOSIT_INTRO_MESSAGE;
+  const depositGames = sanitizeFreeplayGames(obj.depositGames);
 
   const replyScope: AiReplyScope = obj.replyScope === 'new_only' ? 'new_only' : 'all';
   const rawPause = Number(obj.adminPauseMinutes);
@@ -883,6 +1032,9 @@ export function sanitizeTrainingConfig(raw: unknown): AiTrainingConfig {
     freeplayEnabled,
     freeplayIntroMessage,
     freeplayGames,
+    depositEnabled,
+    depositIntroMessage,
+    depositGames,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
     updatedBy: typeof obj.updatedBy === 'string' ? obj.updatedBy : undefined,
   };
@@ -1271,6 +1423,15 @@ function buildSystemInstruction(
     if (availableFreeplay.length > 0) {
       parts.push(
         `Instant Free Play games currently in stock (ONLY mention these exact games): ${availableFreeplay.join(', ')}. NEVER mention any other game for free play, NEVER invent or guess free play usernames or passwords, and never promise a team member is setting up a free play account manually.`,
+      );
+    }
+  }
+
+  if (config.depositEnabled) {
+    const availableDeposit = getAvailableFreeplayGames(config.depositGames).map((g) => g.name);
+    if (availableDeposit.length > 0) {
+      parts.push(
+        `Instant Deposit / New Game accounts currently in stock: ${availableDeposit.join(', ')}. NEVER invent usernames or passwords. Funds are loaded manually by Admin only after the player completes their deposit.`,
       );
     }
   }
@@ -2326,6 +2487,461 @@ export async function handleAiAgentReply(
       }
     }
 
+    // Direct instant Deposit / New Game account delivery (1 account per game per player; permanently locked once sent)
+    if (!hasImageMessage && config.depositEnabled && config.depositGames.length > 0) {
+      const stateRef = db.collection('ai_agent_state').doc(playerId);
+      const depositClaimRef = db.collection(DEPOSIT_CLAIMS_COLLECTION).doc(playerId);
+      const configRef = db.collection(CONFIG_DOC_PATH[0]).doc(CONFIG_DOC_PATH[1]);
+
+      const stateSnap = await stateRef.get().catch(() => null);
+      const stateData = (stateSnap?.exists ? stateSnap.data() || {} : {}) as AiAgentStateDoc;
+      const awaitingMs = messageTimestampToMs(stateData.awaitingDepositAt);
+      const awaitingChoice =
+        stateData.awaitingDepositGameChoice === true &&
+        awaitingMs !== null &&
+        Date.now() - awaitingMs <= FREEPLAY_CHOICE_WINDOW_MS;
+      const offeredIds = Array.isArray(stateData.awaitingDepositGameIds)
+        ? stateData.awaitingDepositGameIds.filter((x): x is string => typeof x === 'string')
+        : undefined;
+
+      const enabledDepositGames = config.depositGames.filter((g) => g.enabled);
+      const playerPlatformCtx =
+        typeof msgData.platformContext === 'string' && msgData.platformContext !== AI_AGENT_CONTEXT
+          ? msgData.platformContext.trim()
+          : '';
+      const historyFallback = detectPendingDepositGameFromHistory(
+        historySnap.docs.slice(0, 10),
+        enabledDepositGames,
+        messageId,
+        playerPlatformCtx,
+      );
+
+      const depositIntent = detectDepositAccountIntent(
+        latestPlayerText,
+        config,
+        awaitingChoice,
+        offeredIds,
+        historyFallback,
+      );
+
+      if (depositIntent.kind !== 'none') {
+        const enabledMethodsText = config.paymentMethods
+          .filter((m) => isPaymentMethodConfigured(m))
+          .map((m) => m.label)
+          .join(', ');
+
+        const txResult = await db.runTransaction<{
+          handled: boolean;
+          skipped?: boolean;
+          skipReason?: string;
+          text?: string;
+          holdingText?: string;
+          isFreshAccountDelivery?: boolean;
+          matchedTitle?: string;
+          gameId?: string;
+          mutatedPool?: boolean;
+        }>(async (tx) => {
+          const [freshStateSnap, freshClaimSnap, freshConfigSnap] = await Promise.all([
+            tx.get(stateRef),
+            tx.get(depositClaimRef),
+            tx.get(configRef),
+          ]);
+          const freshState = (freshStateSnap.exists ? freshStateSnap.data() || {} : {}) as AiAgentStateDoc;
+          const handled = Array.isArray(freshState.handledMessageIds)
+            ? freshState.handledMessageIds
+            : [];
+          if (handled.includes(messageId)) {
+            return { handled: true, skipped: true, skipReason: 'ALREADY_HANDLED' };
+          }
+
+          const freshCfg = freshConfigSnap.exists
+            ? sanitizeTrainingConfig(freshConfigSnap.data() || {})
+            : config;
+          if (!freshCfg.depositEnabled) {
+            return { handled: false };
+          }
+
+          const existingClaimData = (freshClaimSnap.exists ? freshClaimSnap.data() || {} : {}) as {
+            games?: Record<string, {
+              gameId?: string;
+              gameName?: string;
+              message?: string;
+              delivered?: boolean;
+              claimedAt?: Timestamp | Date | string;
+            }>;
+          };
+          const claimedGamesMap =
+            existingClaimData.games && typeof existingClaimData.games === 'object'
+              ? existingClaimData.games
+              : {};
+
+          const availableGames = getAvailableFreeplayGames(freshCfg.depositGames);
+
+          if (depositIntent.kind === 'list') {
+            tx.set(
+              stateRef,
+              {
+                playerId,
+                handledMessageIds: [...handled, messageId].slice(-20),
+                awaitingDepositGameChoice: availableGames.length > 0,
+                awaitingDepositGameIds: availableGames.map((g) => g.id),
+                awaitingDepositAt: FieldValue.serverTimestamp(),
+                lastReplyAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true },
+            );
+            return {
+              handled: true,
+              text: formatDepositGamesListMessage(
+                availableGames,
+                freshCfg.depositIntroMessage,
+              ),
+              matchedTitle:
+                availableGames.length > 0
+                  ? `Deposit Games List (${availableGames.length})`
+                  : 'Deposit Accounts Out of Stock',
+            };
+          }
+
+          const targetGameIdx = freshCfg.depositGames.findIndex(
+            (g) => g.enabled && g.id === depositIntent.game.id,
+          );
+          const targetGame = targetGameIdx >= 0 ? freshCfg.depositGames[targetGameIdx] : null;
+          const targetGameId = targetGame?.id || depositIntent.game.id;
+          const targetGameName = targetGame?.name || depositIntent.game.name;
+
+          // If this player already received a Deposit account for THIS specific game, resend it without consuming stock!
+          const existingForGame = claimedGamesMap[targetGameId];
+          if (existingForGame && typeof existingForGame.message === 'string' && existingForGame.message.trim()) {
+            const claimedMs =
+              typeof existingForGame.claimedAt === 'string'
+                ? Date.parse(existingForGame.claimedAt)
+                : messageTimestampToMs(existingForGame.claimedAt);
+            if (
+              existingForGame.delivered === false &&
+              claimedMs !== null &&
+              Number.isFinite(claimedMs) &&
+              Date.now() - claimedMs < FREEPLAY_DELIVERY_GUARD_MS
+            ) {
+              tx.set(
+                stateRef,
+                {
+                  playerId,
+                  handledMessageIds: [...handled, messageId].slice(-20),
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true },
+              );
+              return { handled: true, skipped: true, skipReason: 'DEPOSIT_DELIVERY_IN_PROGRESS' };
+            }
+
+            tx.set(
+              stateRef,
+              {
+                playerId,
+                handledMessageIds: [...handled, messageId].slice(-20),
+                awaitingDepositGameChoice: false,
+                awaitingDepositGameIds: [],
+                lastReplyAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true },
+            );
+            const methodsHint = enabledMethodsText ? ` (${enabledMethodsText})` : '';
+            return {
+              handled: true,
+              text: `You already have a ${targetGameName} account with us! Here are your login details again:\n\n${existingForGame.message.trim()}\n\nReady to deposit? Just let us know your preferred payment method${methodsHint} and our admin team will load your account right after payment!`.slice(
+                0,
+                2000,
+              ),
+              matchedTitle: `Deposit Account (Already Assigned: ${targetGameName})`,
+              gameId: targetGameId,
+            };
+          }
+
+          // New player OR existing player requesting a game they haven't received yet -> verify against permanent hash lock
+          let chosenAccIdx = -1;
+          let chosenHash = '';
+          const alreadyLockedIndexes = new Map<number, { claimedByPlayerId: string; claimedAt: string }>();
+
+          if (targetGame) {
+            const candidateIndices = targetGame.accounts
+              .map((a, idx) => (!a.used && Boolean(a.message?.trim()) ? idx : -1))
+              .filter((idx) => idx >= 0);
+
+            for (const idx of candidateIndices) {
+              const candidate = targetGame.accounts[idx];
+              const accHash = hashFreeplayAccountMessage(candidate.message);
+              const hashRef = db.collection(DEPOSIT_USED_HASHES_COLLECTION).doc(accHash);
+              const hashSnap = await tx.get(hashRef);
+              if (hashSnap.exists) {
+                const lockData = hashSnap.data() || {};
+                const lockAtMs = messageTimestampToMs(lockData.claimedAt);
+                alreadyLockedIndexes.set(idx, {
+                  claimedByPlayerId: String(lockData.claimedByPlayerId || 'previously_sent'),
+                  claimedAt: lockAtMs ? new Date(lockAtMs).toISOString() : new Date().toISOString(),
+                });
+                continue;
+              }
+              chosenAccIdx = idx;
+              chosenHash = accHash;
+              break;
+            }
+          }
+
+          const syncedGames =
+            alreadyLockedIndexes.size > 0 && targetGameIdx >= 0
+              ? freshCfg.depositGames.map((g, gIdx) => {
+                  if (gIdx !== targetGameIdx) return g;
+                  return {
+                    ...g,
+                    accounts: g.accounts.map((a, aIdx) => {
+                      const lockInfo = alreadyLockedIndexes.get(aIdx);
+                      return lockInfo
+                        ? {
+                            ...a,
+                            used: true,
+                            claimedByPlayerId: lockInfo.claimedByPlayerId,
+                            claimedAt: lockInfo.claimedAt,
+                          }
+                        : a;
+                    }),
+                  };
+                })
+              : freshCfg.depositGames;
+
+          if (!targetGame || chosenAccIdx < 0) {
+            const remainingAvailable = getAvailableFreeplayGames(syncedGames);
+            const altText =
+              remainingAvailable.length > 0
+                ? `Sorry, deposit accounts for ${targetGameName} are currently out of stock. You can pick one of these available games instead — reply with the name or number:\n\n${remainingAvailable
+                    .map((g, idx) => `${idx + 1}. ${g.name}`)
+                    .join('\n')}`
+                : `Sorry, deposit accounts for ${targetGameName} are temporarily out of stock right now. Please message our live Admin team and they will create one for you shortly!`;
+
+            if (alreadyLockedIndexes.size > 0) {
+              tx.set(
+                configRef,
+                {
+                  depositGames: syncedGames,
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true },
+              );
+            }
+            tx.set(
+              stateRef,
+              {
+                playerId,
+                handledMessageIds: [...handled, messageId].slice(-20),
+                awaitingDepositGameChoice: remainingAvailable.length > 0,
+                awaitingDepositGameIds: remainingAvailable.map((g) => g.id),
+                awaitingDepositAt: FieldValue.serverTimestamp(),
+                lastReplyAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true },
+            );
+            return {
+              handled: true,
+              text: altText.slice(0, 1800),
+              matchedTitle: `Deposit Account Out of Stock: ${targetGameName}`,
+              gameId: targetGameId,
+              mutatedPool: alreadyLockedIndexes.size > 0,
+            };
+          }
+
+          const chosenAcc = targetGame.accounts[chosenAccIdx];
+          const finalText = formatFreeplayAccountMessage(
+            targetGame.name,
+            chosenAcc,
+            targetGame.gameLink,
+            targetGame.welcomeMessage,
+            false,
+          );
+          const claimedAtIso = new Date().toISOString();
+          const updatedGames = syncedGames.map((g, gIdx) => {
+            if (gIdx !== targetGameIdx) return g;
+            return {
+              ...g,
+              accounts: g.accounts.map((a, aIdx) =>
+                aIdx === chosenAccIdx
+                  ? {
+                      ...a,
+                      used: true,
+                      claimedByPlayerId: playerId,
+                      claimedAt: claimedAtIso,
+                    }
+                  : a,
+              ),
+            };
+          });
+
+          const hashRef = db.collection(DEPOSIT_USED_HASHES_COLLECTION).doc(chosenHash);
+          tx.set(hashRef, {
+            accountHash: chosenHash,
+            gameId: targetGame.id,
+            gameName: targetGame.name,
+            accountId: chosenAcc.id,
+            claimedByPlayerId: playerId,
+            permanentlyUnavailable: true,
+            claimedAt: FieldValue.serverTimestamp(),
+          });
+          tx.set(
+            configRef,
+            {
+              depositGames: updatedGames,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+          tx.set(
+            depositClaimRef,
+            {
+              playerId,
+              games: {
+                ...claimedGamesMap,
+                [targetGame.id]: {
+                  gameId: targetGame.id,
+                  gameName: targetGame.name,
+                  accountId: chosenAcc.id,
+                  accountHash: chosenHash,
+                  message: finalText,
+                  delivered: false,
+                  claimedAt: claimedAtIso,
+                },
+              },
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+          tx.set(
+            stateRef,
+            {
+              playerId,
+              handledMessageIds: [...handled, messageId].slice(-20),
+              awaitingDepositGameChoice: false,
+              awaitingDepositGameIds: [],
+              lastReplyAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+
+          return {
+            handled: true,
+            isFreshAccountDelivery: true,
+            holdingText: buildDepositHoldingMessage(targetGame.name),
+            text: finalText,
+            matchedTitle: `Deposit Account Sent: ${targetGame.name}`,
+            gameId: targetGame.id,
+            mutatedPool: true,
+          };
+        });
+
+        if (txResult.mutatedPool) {
+          cachedTrainingConfig = null;
+        }
+        if (txResult.skipped) {
+          return {
+            status: 200,
+            result: { ok: true, skipped: true, reason: txResult.skipReason || 'ALREADY_HANDLED' },
+          };
+        }
+        if (txResult.handled && txResult.text) {
+          const writeDepositChatMessage = async (text: string): Promise<string> => {
+            const msgId = `ai_${crypto.randomBytes(8).toString('hex')}`;
+            const msgDocRef = convRef.collection('messages').doc(msgId);
+            const preview = text.replace(/\s+/g, ' ').slice(0, 160);
+            const batch = db.batch();
+            batch.set(msgDocRef, {
+              id: msgId,
+              playerId,
+              sender: 'admin',
+              text,
+              messageType: 'text',
+              attachmentId: '',
+              attachmentUrl: '',
+              attachmentName: '',
+              attachmentMime: '',
+              attachmentSize: 0,
+              platformContext: AI_AGENT_CONTEXT,
+              isPinned: false,
+              pinnedAt: null,
+              pinnedBy: null,
+              isEdited: false,
+              editedAt: null,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+            batch.update(convRef, {
+              lastMessagePreview: preview,
+              lastMessageAt: FieldValue.serverTimestamp(),
+              lastMessageSender: 'admin',
+              unreadByPlayer: FieldValue.increment(1),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            await batch.commit();
+            void dispatchPlayerPushForServerMessage(playerId, msgId, requestOrigin).catch(
+              () => {},
+            );
+            return msgId;
+          };
+
+          if (txResult.isFreshAccountDelivery && txResult.holdingText && txResult.gameId) {
+            await writeDepositChatMessage(txResult.holdingText);
+            const delayMs =
+              FREEPLAY_MIN_DELIVERY_DELAY_MS +
+              Math.floor(
+                Math.random() * (FREEPLAY_MAX_DELIVERY_DELAY_MS - FREEPLAY_MIN_DELIVERY_DELAY_MS + 1),
+              );
+            await sleepMs(delayMs);
+            const aiMsgId = await writeDepositChatMessage(txResult.text);
+            await depositClaimRef
+              .set(
+                {
+                  games: {
+                    [txResult.gameId]: {
+                      delivered: true,
+                      deliveredAt: new Date().toISOString(),
+                    },
+                  },
+                },
+                { merge: true },
+              )
+              .catch(() => {});
+
+            return {
+              status: 200,
+              result: {
+                ok: true,
+                replied: true,
+                messageId: aiMsgId,
+                replyMode: 'deposit_account',
+                depositGameId: txResult.gameId,
+                matchedRuleTitle: txResult.matchedTitle,
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
+
+          const aiMsgId = await writeDepositChatMessage(txResult.text);
+          return {
+            status: 200,
+            result: {
+              ok: true,
+              replied: true,
+              messageId: aiMsgId,
+              replyMode: 'deposit_account',
+              depositGameId: txResult.gameId,
+              matchedRuleTitle: txResult.matchedTitle,
+              latencyMs: Date.now() - startedAt,
+            },
+          };
+        }
+      }
+    }
+
     // Check if the player's message matches any enabled training rule (instant or AI guidance)
     const matchedAnyRule = matchKeywordRule(latestPlayerText, config.rules);
     const instantCandidate = matchKeywordRule(latestPlayerText, config.rules, 'instant');
@@ -2747,12 +3363,14 @@ export async function handleSaveAiTrainingConfig(
     const nowIso = new Date().toISOString();
     const configRef = auth.db.collection(CONFIG_DOC_PATH[0]).doc(CONFIG_DOC_PATH[1]);
 
-    // Permanently enforce that once a free play account has been sent, it can NEVER become available again
-    const mergedFreeplayGames = await auth.db.runTransaction<AiFreeplayGame[]>(async (tx) => {
-      const existingSnap = await tx.get(configRef);
-      const existingGames = existingSnap.exists
-        ? sanitizeFreeplayGames(existingSnap.data()?.freeplayGames)
-        : [];
+    // Permanently enforce that once a Free Play OR Deposit account has been sent, it can NEVER become available again
+    const mergeLockedPool = async (
+      tx: FirebaseFirestore.Transaction,
+      existingRaw: unknown,
+      incomingGames: AiFreeplayGame[],
+      hashCollection: string,
+    ): Promise<AiFreeplayGame[]> => {
+      const existingGames = sanitizeFreeplayGames(existingRaw);
       const existingAccMap = new Map<string, AiFreeplayAccount>();
       for (const g of existingGames) {
         for (const a of g.accounts) {
@@ -2760,9 +3378,8 @@ export async function handleSaveAiTrainingConfig(
         }
       }
 
-      // Check all incoming non-used account messages against permanent hash registry
       const hashToCheck = new Set<string>();
-      for (const g of clean.freeplayGames) {
+      for (const g of incomingGames) {
         for (const a of g.accounts) {
           if (a.message?.trim()) {
             hashToCheck.add(hashFreeplayAccountMessage(a.message));
@@ -2775,7 +3392,7 @@ export async function handleSaveAiTrainingConfig(
       for (let i = 0; i < hashArray.length; i += CHUNK) {
         const refs = hashArray
           .slice(i, i + CHUNK)
-          .map((h) => auth.db.collection(FREEPLAY_USED_HASHES_COLLECTION).doc(h));
+          .map((h) => auth.db.collection(hashCollection).doc(h));
         if (refs.length === 0) continue;
         const snaps = await tx.getAll(...refs);
         for (const snap of snaps) {
@@ -2789,7 +3406,7 @@ export async function handleSaveAiTrainingConfig(
         }
       }
 
-      const finalGames = clean.freeplayGames.map((g) => ({
+      return incomingGames.map((g) => ({
         ...g,
         accounts: g.accounts.map((a) => {
           const key = `${g.id}::${a.id}`;
@@ -2815,6 +3432,18 @@ export async function handleSaveAiTrainingConfig(
           return a;
         }),
       }));
+    };
+
+    const { mergedFreeplayGames, mergedDepositGames } = await auth.db.runTransaction<{
+      mergedFreeplayGames: AiFreeplayGame[];
+      mergedDepositGames: AiFreeplayGame[];
+    }>(async (tx) => {
+      const existingSnap = await tx.get(configRef);
+      const existingData = existingSnap.exists ? existingSnap.data() || {} : {};
+      const [finalFreeplayGames, finalDepositGames] = await Promise.all([
+        mergeLockedPool(tx, existingData.freeplayGames, clean.freeplayGames, FREEPLAY_USED_HASHES_COLLECTION),
+        mergeLockedPool(tx, existingData.depositGames, clean.depositGames, DEPOSIT_USED_HASHES_COLLECTION),
+      ]);
 
       tx.set(configRef, {
         enabled: clean.enabled,
@@ -2831,16 +3460,23 @@ export async function handleSaveAiTrainingConfig(
         paymentMethods: clean.paymentMethods,
         freeplayEnabled: clean.freeplayEnabled,
         freeplayIntroMessage: clean.freeplayIntroMessage,
-        freeplayGames: finalGames,
+        freeplayGames: finalFreeplayGames,
+        depositEnabled: clean.depositEnabled,
+        depositIntroMessage: clean.depositIntroMessage,
+        depositGames: finalDepositGames,
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: auth.email,
       });
-      return finalGames;
+      return {
+        mergedFreeplayGames: finalFreeplayGames,
+        mergedDepositGames: finalDepositGames,
+      };
     });
 
     const savedConfig: AiTrainingConfig = {
       ...clean,
       freeplayGames: mergedFreeplayGames,
+      depositGames: mergedDepositGames,
       updatedAt: nowIso,
       updatedBy: auth.email,
     };
@@ -2969,6 +3605,62 @@ export async function handleTestAiTrainingReply(
         mode: 'freeplay',
         matchedRuleTitle: `Free Play Preview: ${target.name} (Account NOT consumed)`,
         model: 'instant-freeplay',
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+  }
+
+  // Live preview for Deposit / New Game account list or account message (NEVER consumes an account!)
+  const depIntent = detectDepositAccountIntent(
+    sampleMessage,
+    config,
+    input.simulateAwaitingDeposit === true,
+    getAvailableFreeplayGames(config.depositGames).map((g) => g.id),
+  );
+  if (depIntent.kind !== 'none') {
+    const available = getAvailableFreeplayGames(config.depositGames);
+    if (depIntent.kind === 'list') {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          reply: formatDepositGamesListMessage(available, config.depositIntroMessage),
+          mode: 'deposit_account',
+          matchedRuleTitle: `Deposit Games List (${available.length} available)`,
+          model: 'instant-deposit-account',
+          latencyMs: Date.now() - startedAt,
+        },
+      };
+    }
+    const target = depIntent.game;
+    const nextAcc = target.accounts.find((a) => !a.used && Boolean(a.message?.trim()));
+    if (!nextAcc) {
+      return {
+        status: 200,
+        result: {
+          ok: true,
+          reply: `Sorry, deposit accounts for ${target.name} are temporarily out of stock right now.`,
+          mode: 'deposit_account',
+          matchedRuleTitle: `Deposit Account Out of Stock: ${target.name}`,
+          model: 'instant-deposit-account',
+          latencyMs: Date.now() - startedAt,
+        },
+      };
+    }
+    return {
+      status: 200,
+      result: {
+        ok: true,
+        reply: formatFreeplayAccountMessage(
+          target.name,
+          nextAcc,
+          target.gameLink,
+          target.welcomeMessage,
+          false,
+        ),
+        mode: 'deposit_account',
+        matchedRuleTitle: `Deposit Account Preview: ${target.name} (Account NOT consumed)`,
+        model: 'instant-deposit-account',
         latencyMs: Date.now() - startedAt,
       },
     };

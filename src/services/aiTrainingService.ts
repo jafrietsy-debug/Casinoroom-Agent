@@ -66,6 +66,9 @@ export interface AiTrainingConfig {
   freeplayEnabled: boolean;
   freeplayIntroMessage: string;
   freeplayGames: AiFreeplayGame[];
+  depositEnabled: boolean;
+  depositIntroMessage: string;
+  depositGames: AiFreeplayGame[];
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -73,7 +76,7 @@ export interface AiTrainingConfig {
 export interface AiTrainingTestResult {
   ok: boolean;
   reply?: string;
-  mode?: 'instant' | 'ai' | 'payment_method' | 'freeplay';
+  mode?: 'instant' | 'ai' | 'payment_method' | 'freeplay' | 'deposit_account';
   matchedRuleTitle?: string | null;
   paymentMethodId?: AiPaymentMethodId | null;
   attachmentId?: string;
