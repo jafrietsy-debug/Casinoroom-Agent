@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Gift, Plus, RotateCcw, Send, Trash2 } from 'lucide-react';
+import { Gift, Lock, Plus, Send, Trash2 } from 'lucide-react';
 import { CENTRAL_PLATFORM_CONFIG } from '../config/platforms';
 import type {
   AiFreeplayAccount,
@@ -24,7 +24,7 @@ interface AdminFreeplaySectionProps {
     freeplayIntroMessage?: string;
     freeplayGames?: AiFreeplayGame[];
   }) => void;
-  onMarkAccountReset: (gameId: string, accountId: string) => void;
+  onMarkAccountReset?: (gameId: string, accountId: string) => void;
   onPreview: (sampleMessage: string) => void;
 }
 
@@ -74,7 +74,6 @@ export function AdminFreeplaySection({
   introMessage,
   games,
   onChange,
-  onMarkAccountReset,
   onPreview,
 }: AdminFreeplaySectionProps) {
   // Always display all 13 hub games + any custom games the admin added
@@ -192,17 +191,6 @@ export function AdminFreeplaySection({
     });
   };
 
-  const handleResetAccount = (game: AiFreeplayGame, accountId: string) => {
-    onMarkAccountReset(game.id, accountId);
-    upsertGame(game, {
-      accounts: game.accounts.map((a) =>
-        a.id === accountId
-          ? { ...a, used: false, claimedByPlayerId: '', claimedAt: '' }
-          : a,
-      ),
-    });
-  };
-
   const handleClearUsedAccounts = (game: AiFreeplayGame) => {
     upsertGame(game, {
       accounts: game.accounts.filter((a) => !a.used),
@@ -276,7 +264,7 @@ export function AdminFreeplaySection({
             </span>
           </h3>
           <p className="text-xs text-[#A5A0BD] mt-0.5">
-            Click any game below, paste your full ready-to-send account message, and tap <strong>+ Add Account</strong> for more (15–20+ per game). Players get 1 account instantly and it is marked <strong>Sent</strong> automatically.
+            Click any game below, paste your full ready-to-send account message, and tap <strong>+ Add Account</strong> for more (15–20+ per game). When a player asks for <strong>free play / fp</strong> and confirms a game, AI sends a short setup message and automatically delivers the account <strong>4–8 seconds</strong> later — once sent, that account becomes <strong>permanently unavailable</strong>.
           </p>
         </div>
 
@@ -487,11 +475,15 @@ export function AdminFreeplaySection({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-[11px] font-bold ${
+                          className={`inline-flex items-center gap-1 text-[11px] font-bold ${
                             acc.used ? 'text-[#94A3B8]' : 'text-emerald-300'
                           }`}
                         >
-                          Account #{index + 1} — {acc.used ? 'Sent' : 'Ready'}
+                          {acc.used && <Lock className="w-3 h-3" aria-hidden="true" />}
+                          <span>
+                            Account #{index + 1} —{' '}
+                            {acc.used ? 'Sent (Permanently Unavailable)' : 'Ready'}
+                          </span>
                         </span>
                         {acc.used && acc.claimedByPlayerId && (
                           <span className="text-[10px] font-mono text-[#8E89A6]">
@@ -501,21 +493,11 @@ export function AdminFreeplaySection({
                       </div>
 
                       <div className="flex items-center gap-1">
-                        {acc.used && (
-                          <button
-                            type="button"
-                            onClick={() => handleResetAccount(activeGame, acc.id)}
-                            title="Mark Ready again"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#C4C0D8] hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Reset</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => handleDeleteAccount(activeGame, acc.id)}
                           aria-label={`Delete account #${index + 1}`}
+                          title={acc.used ? 'Remove from list (remains permanently locked)' : 'Delete account'}
                           className="p-1.5 rounded-lg text-[#B8B4CC] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -526,12 +508,16 @@ export function AdminFreeplaySection({
                     <textarea
                       rows={6}
                       maxLength={2000}
+                      readOnly={acc.used}
                       value={displayText}
-                      onChange={(e) =>
-                        handleUpdateAccountMessage(activeGame, acc.id, e.target.value)
-                      }
+                      onChange={(e) => {
+                        if (acc.used) return;
+                        handleUpdateAccountMessage(activeGame, acc.id, e.target.value);
+                      }}
                       placeholder={makeSamplePlaceholder(activeGame.name)}
-                      className="w-full rounded-lg bg-[#090812] border border-white/12 px-3.5 py-2.5 text-xs text-white placeholder:text-[#65607D] focus:outline-none focus:border-emerald-400/60 resize-y leading-relaxed"
+                      className={`w-full rounded-lg bg-[#090812] border border-white/12 px-3.5 py-2.5 text-xs text-white placeholder:text-[#65607D] focus:outline-none focus:border-emerald-400/60 resize-y leading-relaxed ${
+                        acc.used ? 'cursor-not-allowed text-[#9E99B5]' : ''
+                      }`}
                     />
                   </div>
                 );

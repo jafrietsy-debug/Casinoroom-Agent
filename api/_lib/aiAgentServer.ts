@@ -27,6 +27,10 @@ const MAX_FREEPLAY_GAMES = 25;
 const MAX_FREEPLAY_ACCOUNTS_PER_GAME = 60;
 const FREEPLAY_CHOICE_WINDOW_MS = 30 * 60 * 1000;
 const FREEPLAY_CLAIMS_COLLECTION = 'ai_freeplay_claims';
+const FREEPLAY_USED_HASHES_COLLECTION = 'ai_freeplay_used_accounts';
+const FREEPLAY_MIN_DELIVERY_DELAY_MS = 4000;
+const FREEPLAY_MAX_DELIVERY_DELAY_MS = 7500;
+const FREEPLAY_DELIVERY_GUARD_MS = 15_000;
 
 export type AiModelOption = typeof DEFAULT_FAST_MODEL | typeof SMART_MODEL;
 export type AiRuleMode = 'instant' | 'ai';
@@ -560,7 +564,22 @@ function sanitizeFreeplayGames(raw: unknown): AiFreeplayGame[] {
 }
 
 const FREEPLAY_INTENT_REGEX =
-  /\b(free\s*play|freeplay|free\s+bonus|free\s+credit|free\s+account|free\s+id|free\s+trial|try\s+for\s+free|demo\s+account|free\s+coins?)\b/i;
+  /\b(free\s*play|freeplay|fp|f\s*p|free\s+bonus|free\s+credit|free\s+account|free\s+id|free\s+trial|try\s+for\s+free|demo\s+account|free\s+coins?|free\s+game)\b/i;
+
+const FREEPLAY_CONFIRM_REGEX =
+  /^(?:yes|yes\s+please|yes\s+pls|yes\s+plz|yes\s+send|yeah|yep|yup|ya|sure|ok|okay|ok\s+send|plz|please|send|send\s+it|send\s+me|send\s+account|send\s+my\s+account|account|account\s+please|fp\s+account|free\s*play\s+account|give\s+me|i\s+want\s+it|i\s+want\s+one|start|let'?s\s+go|go\s+ahead|haan|han|g|ji|where\s+is\s+(?:my\s+)?account|my\s+account)\b[!.?\s]*$/i;
+
+const FREEPLAY_CONTEXT_CUE_REGEX =
+  /\b(free\s*play|freeplay|fp|free\s+account|sets?\s+it\s+up|get\s+your\s+.+\s+started)\b/i;
+
+function hashFreeplayAccountMessage(message: string): string {
+  const normalized = message.trim().replace(/\s+/g, ' ').toLowerCase();
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+function buildFreeplayHoldingMessage(gameName: string): string {
+  return `Awesome! 🎮 To get your ${gameName} Free Play started, please give us just a moment while our team sets it up for you. 😊❤️`;
+}
 
 function getAvailableFreeplayGames(games: AiFreeplayGame[]): AiFreeplayGame[] {
   return games.filter((g) => g.enabled && g.accounts.some((a) => !a.used && Boolean(a.message?.trim())));
@@ -578,10 +597,36 @@ function getGameMatchTokens(game: AiFreeplayGame): string[] {
   for (const kw of game.keywords.split(/[,;\n]+/)) {
     add(kw);
   }
-  // Helpful short aliases so "yolo" matches "YOLO 777" and "milkyway" matches "MilkyWay 777"
+  // Helpful short aliases so "yolo" matches "YOLO 777", "milkyway" matches "MilkyWay 777", "orion star" matches "Orion Stars"
   const stripped777 = normalizeMatchText(game.name).replace(/\s*777$/i, '').trim();
   if (stripped777 && stripped777.length >= 3) add(stripped777);
+  const normName = normalizeMatchText(game.name);
+  if (normName.endsWith('s') && normName.length > 4) {
+    add(normName.slice(0, -1));
+  }
   return [...tokens];
+}
+
+function findAllMatchingFreeplayGames(
+  text: string,
+  games: AiFreeplayGame[],
+): AiFreeplayGame[] {
+  const normalized = normalizeMatchText(text);
+  if (!normalized) return [];
+  const padded = ` ${normalized} `;
+  const compact = normalized.replace(/\s+/g, '');
+  const matched: AiFreeplayGame[] = [];
+
+  for (const game of games) {
+    const tokens = getGameMatchTokens(game);
+    const isHit = tokens.some((token) =>
+      token.length <= 3
+        ? padded.includes(` ${token} `)
+        : normalized.includes(token) || compact.includes(token),
+    );
+    if (isHit) matched.push(game);
+  }
+  return matched;
 }
 
 function matchFreeplayGameFromText(
@@ -624,6 +669,57 @@ function matchFreeplayGameFromText(
     }
   }
   return bestMatch?.game || null;
+}
+
+function detectPendingFreeplayGameFromHistory(
+  historyDocs: FirebaseFirestore.QueryDocumentSnapshot[],
+  enabledGames: AiFreeplayGame[],
+  latestPlayerMsgId?: string,
+  platformContext?: string,
+): { hasCue: boolean; game: AiFreeplayGame | null } {
+  let hasCue = false;
+  let inspectedAdmin = 0;
+
+  for (const doc of historyDocs) {
+    if (doc.id === latestPlayerMsgId) continue;
+    const d = doc.data();
+    const text = typeof d.text === 'string' ? d.text.trim() : '';
+    if (!text) continue;
+
+    if (d.sender === 'admin') {
+      inspectedAdmin += 1;
+      if (FREEPLAY_CONTEXT_CUE_REGEX.test(text)) {
+        hasCue = true;
+        // Prefer the final sentence/question (e.g. "Would you like to start your Free Play session on Ultra Panda now?")
+        const sentences = text
+          .split(/(?<=[.!?])\s+|\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (let i = sentences.length - 1; i >= 0; i -= 1) {
+          const hits = findAllMatchingFreeplayGames(sentences[i], enabledGames);
+          if (hits.length === 1) {
+            return { hasCue: true, game: hits[0] };
+          }
+        }
+        const allHits = findAllMatchingFreeplayGames(text, enabledGames);
+        if (allHits.length === 1) {
+          return { hasCue: true, game: allHits[0] };
+        }
+      }
+      if (inspectedAdmin >= 3) break;
+    } else if (d.sender === 'player' && FREEPLAY_INTENT_REGEX.test(text)) {
+      hasCue = true;
+      const hit = matchFreeplayGameFromText(text, enabledGames);
+      if (hit) return { hasCue: true, game: hit };
+    }
+  }
+
+  if (hasCue && platformContext) {
+    const ctxHit = matchFreeplayGameFromText(platformContext, enabledGames);
+    if (ctxHit) return { hasCue: true, game: ctxHit };
+  }
+
+  return { hasCue, game: null };
 }
 
 function formatFreeplayGamesListMessage(
@@ -676,6 +772,7 @@ function detectFreeplayIntent(
   config: AiTrainingConfig,
   awaitingChoice: boolean,
   offeredGameIds?: string[],
+  historyFallback?: { hasCue: boolean; game: AiFreeplayGame | null },
 ): FreeplayIntentResult {
   if (!config.freeplayEnabled || config.freeplayGames.length === 0) {
     return { kind: 'none' };
@@ -690,6 +787,7 @@ function detectFreeplayIntent(
   if (enabledGames.length === 0) return { kind: 'none' };
 
   const asksFreeplay = FREEPLAY_INTENT_REGEX.test(trimmed);
+  const isConfirmation = FREEPLAY_CONFIRM_REGEX.test(trimmed);
   const matchedGame = matchFreeplayGameFromText(
     trimmed,
     enabledGames,
@@ -699,11 +797,25 @@ function detectFreeplayIntent(
   if (asksFreeplay && matchedGame) {
     return { kind: 'game', game: matchedGame, explicitlyRequested: true };
   }
+  if ((awaitingChoice || historyFallback?.hasCue) && matchedGame) {
+    return { kind: 'game', game: matchedGame, explicitlyRequested: false };
+  }
+  if (isConfirmation) {
+    if (historyFallback?.game) {
+      return { kind: 'game', game: historyFallback.game, explicitlyRequested: false };
+    }
+    if (awaitingChoice && offeredGameIds && offeredGameIds.length === 1) {
+      const onlyOffered = enabledGames.find((g) => g.id === offeredGameIds[0]);
+      if (onlyOffered) {
+        return { kind: 'game', game: onlyOffered, explicitlyRequested: false };
+      }
+    }
+    if (awaitingChoice || historyFallback?.hasCue) {
+      return { kind: 'list' };
+    }
+  }
   if (asksFreeplay) {
     return { kind: 'list' };
-  }
-  if (awaitingChoice && matchedGame) {
-    return { kind: 'game', game: matchedGame, explicitlyRequested: false };
   }
   return { kind: 'none' };
 }
@@ -1158,7 +1270,7 @@ function buildSystemInstruction(
     const availableFreeplay = getAvailableFreeplayGames(config.freeplayGames).map((g) => g.name);
     if (availableFreeplay.length > 0) {
       parts.push(
-        `Instant Free Play games currently in stock: ${availableFreeplay.join(', ')}. NEVER invent or guess free play usernames or passwords. If a player asks about free play, direct them to choose one of these game names.`,
+        `Instant Free Play games currently in stock (ONLY mention these exact games): ${availableFreeplay.join(', ')}. NEVER mention any other game for free play, NEVER invent or guess free play usernames or passwords, and never promise a team member is setting up a free play account manually.`,
       );
     }
   }
@@ -1780,7 +1892,7 @@ export async function handleAiAgentReply(
       }
     }
 
-    // Direct instant Free Play game list & atomic account delivery
+    // Direct instant Free Play game list & atomic two-step account delivery
     if (!hasImageMessage && config.freeplayEnabled && config.freeplayGames.length > 0) {
       const stateRef = db.collection('ai_agent_state').doc(playerId);
       const claimRef = db.collection(FREEPLAY_CLAIMS_COLLECTION).doc(playerId);
@@ -1797,18 +1909,34 @@ export async function handleAiAgentReply(
         ? stateData.awaitingFreeplayGameIds.filter((x): x is string => typeof x === 'string')
         : undefined;
 
+      const enabledGames = config.freeplayGames.filter((g) => g.enabled);
+      const playerPlatformCtx =
+        typeof msgData.platformContext === 'string' && msgData.platformContext !== AI_AGENT_CONTEXT
+          ? msgData.platformContext.trim()
+          : '';
+      const historyFallback = detectPendingFreeplayGameFromHistory(
+        historySnap.docs.slice(0, 10),
+        enabledGames,
+        messageId,
+        playerPlatformCtx,
+      );
+
       const freeplayIntent = detectFreeplayIntent(
         latestPlayerText,
         config,
         awaitingChoice,
         offeredIds,
+        historyFallback,
       );
 
       if (freeplayIntent.kind !== 'none') {
         const txResult = await db.runTransaction<{
           handled: boolean;
           skipped?: boolean;
+          skipReason?: string;
           text?: string;
+          holdingText?: string;
+          isFreshAccountDelivery?: boolean;
           matchedTitle?: string;
           gameId?: string;
           mutatedPool?: boolean;
@@ -1823,7 +1951,7 @@ export async function handleAiAgentReply(
             ? freshState.handledMessageIds
             : [];
           if (handled.includes(messageId)) {
-            return { handled: true, skipped: true };
+            return { handled: true, skipped: true, skipReason: 'ALREADY_HANDLED' };
           }
 
           const freshCfg = freshConfigSnap.exists
@@ -1834,9 +1962,26 @@ export async function handleAiAgentReply(
             return { handled: false };
           }
 
-          // Already claimed? Resend their own assigned account details without consuming stock!
+          // Already claimed? Guard in-flight 4-8s delivery, otherwise resend their own assigned details without consuming stock!
           if (freshClaimSnap.exists) {
             const existing = freshClaimSnap.data() || {};
+            const claimedMs = messageTimestampToMs(existing.claimedAt);
+            if (
+              existing.delivered === false &&
+              claimedMs !== null &&
+              Date.now() - claimedMs < FREEPLAY_DELIVERY_GUARD_MS
+            ) {
+              tx.set(
+                stateRef,
+                {
+                  playerId,
+                  handledMessageIds: [...handled, messageId].slice(-20),
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true },
+              );
+              return { handled: true, skipped: true, skipReason: 'FREEPLAY_DELIVERY_IN_PROGRESS' };
+            }
             const existingGameName = String(existing.gameName || 'Free Play');
             const existingMessage = String(existing.message || '').trim();
             const existingUsername = String(existing.username || '');
@@ -1908,25 +2053,86 @@ export async function handleAiAgentReply(
             (g) => g.enabled && g.id === freeplayIntent.game.id,
           );
           const targetGame = targetGameIdx >= 0 ? freshCfg.freeplayGames[targetGameIdx] : null;
-          const unusedAccIdx = targetGame
-            ? targetGame.accounts.findIndex((a) => !a.used && Boolean(a.message?.trim()))
-            : -1;
 
-          if (!targetGame || unusedAccIdx < 0) {
+          // Verify candidate accounts against permanent used-hash registry so no account can EVER be sent twice
+          let chosenAccIdx = -1;
+          let chosenHash = '';
+          const alreadyLockedIndexes = new Map<number, { claimedByPlayerId: string; claimedAt: string }>();
+
+          if (targetGame) {
+            const candidateIndices = targetGame.accounts
+              .map((a, idx) => (!a.used && Boolean(a.message?.trim()) ? idx : -1))
+              .filter((idx) => idx >= 0);
+
+            for (const idx of candidateIndices) {
+              const candidate = targetGame.accounts[idx];
+              const accHash = hashFreeplayAccountMessage(candidate.message);
+              const hashRef = db.collection(FREEPLAY_USED_HASHES_COLLECTION).doc(accHash);
+              const hashSnap = await tx.get(hashRef);
+              if (hashSnap.exists) {
+                const lockData = hashSnap.data() || {};
+                const lockAtMs = messageTimestampToMs(lockData.claimedAt);
+                alreadyLockedIndexes.set(idx, {
+                  claimedByPlayerId: String(lockData.claimedByPlayerId || 'previously_sent'),
+                  claimedAt: lockAtMs ? new Date(lockAtMs).toISOString() : new Date().toISOString(),
+                });
+                continue;
+              }
+              chosenAccIdx = idx;
+              chosenHash = accHash;
+              break;
+            }
+          }
+
+          // Sync any accounts discovered to already be permanently locked
+          const syncedGames =
+            alreadyLockedIndexes.size > 0 && targetGameIdx >= 0
+              ? freshCfg.freeplayGames.map((g, gIdx) => {
+                  if (gIdx !== targetGameIdx) return g;
+                  return {
+                    ...g,
+                    accounts: g.accounts.map((a, aIdx) => {
+                      const lockInfo = alreadyLockedIndexes.get(aIdx);
+                      return lockInfo
+                        ? {
+                            ...a,
+                            used: true,
+                            claimedByPlayerId: lockInfo.claimedByPlayerId,
+                            claimedAt: lockInfo.claimedAt,
+                          }
+                        : a;
+                    }),
+                  };
+                })
+              : freshCfg.freeplayGames;
+
+          if (!targetGame || chosenAccIdx < 0) {
+            const remainingAvailable = getAvailableFreeplayGames(syncedGames);
             const targetName = targetGame?.name || freeplayIntent.game.name;
             const altText =
-              availableGames.length > 0
-                ? `Sorry, free play accounts for ${targetName} are currently out of stock. You can pick one of these available games instead — reply with the name or number:\n\n${availableGames
+              remainingAvailable.length > 0
+                ? `Sorry, free play accounts for ${targetName} are currently out of stock. You can pick one of these available games instead — reply with the name or number:\n\n${remainingAvailable
                     .map((g, idx) => `${idx + 1}. ${g.name}`)
                     .join('\n')}`
                 : `Sorry, free play accounts for ${targetName} are temporarily out of stock right now. Please message our live Admin team and they will help you shortly!`;
+
+            if (alreadyLockedIndexes.size > 0) {
+              tx.set(
+                configRef,
+                {
+                  freeplayGames: syncedGames,
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true },
+              );
+            }
             tx.set(
               stateRef,
               {
                 playerId,
                 handledMessageIds: [...handled, messageId].slice(-20),
-                awaitingFreeplayGameChoice: availableGames.length > 0,
-                awaitingFreeplayGameIds: availableGames.map((g) => g.id),
+                awaitingFreeplayGameChoice: remainingAvailable.length > 0,
+                awaitingFreeplayGameIds: remainingAvailable.map((g) => g.id),
                 awaitingFreeplayAt: FieldValue.serverTimestamp(),
                 lastReplyAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
@@ -1938,11 +2144,12 @@ export async function handleAiAgentReply(
               text: altText.slice(0, 1800),
               matchedTitle: `Free Play Out of Stock: ${targetName}`,
               gameId: targetGame?.id || freeplayIntent.game.id,
+              mutatedPool: alreadyLockedIndexes.size > 0,
             };
           }
 
-          // Atomically claim the first unused account message
-          const chosenAcc = targetGame.accounts[unusedAccIdx];
+          // Atomically claim and PERMANENTLY lock the first unused account message
+          const chosenAcc = targetGame.accounts[chosenAccIdx];
           const finalText = formatFreeplayAccountMessage(
             targetGame.name,
             chosenAcc,
@@ -1951,12 +2158,12 @@ export async function handleAiAgentReply(
             false,
           );
           const claimedAtIso = new Date().toISOString();
-          const updatedGames = freshCfg.freeplayGames.map((g, gIdx) => {
+          const updatedGames = syncedGames.map((g, gIdx) => {
             if (gIdx !== targetGameIdx) return g;
             return {
               ...g,
               accounts: g.accounts.map((a, aIdx) =>
-                aIdx === unusedAccIdx
+                aIdx === chosenAccIdx
                   ? {
                       ...a,
                       used: true,
@@ -1968,6 +2175,16 @@ export async function handleAiAgentReply(
             };
           });
 
+          const hashRef = db.collection(FREEPLAY_USED_HASHES_COLLECTION).doc(chosenHash);
+          tx.set(hashRef, {
+            accountHash: chosenHash,
+            gameId: targetGame.id,
+            gameName: targetGame.name,
+            accountId: chosenAcc.id,
+            claimedByPlayerId: playerId,
+            permanentlyUnavailable: true,
+            claimedAt: FieldValue.serverTimestamp(),
+          });
           tx.set(
             configRef,
             {
@@ -1981,11 +2198,13 @@ export async function handleAiAgentReply(
             gameId: targetGame.id,
             gameName: targetGame.name,
             accountId: chosenAcc.id,
+            accountHash: chosenHash,
             message: finalText,
             username: chosenAcc.username || '',
             password: chosenAcc.password || '',
             note: chosenAcc.note || '',
             gameLink: targetGame.gameLink || '',
+            delivered: false,
             claimedAt: FieldValue.serverTimestamp(),
           });
           tx.set(
@@ -2003,6 +2222,8 @@ export async function handleAiAgentReply(
 
           return {
             handled: true,
+            isFreshAccountDelivery: true,
+            holdingText: buildFreeplayHoldingMessage(targetGame.name),
             text: finalText,
             matchedTitle: `Free Play Sent: ${targetGame.name}`,
             gameId: targetGame.id,
@@ -2016,47 +2237,79 @@ export async function handleAiAgentReply(
         if (txResult.skipped) {
           return {
             status: 200,
-            result: { ok: true, skipped: true, reason: 'ALREADY_HANDLED' },
+            result: { ok: true, skipped: true, reason: txResult.skipReason || 'ALREADY_HANDLED' },
           };
         }
         if (txResult.handled && txResult.text) {
-          const aiMsgId = `ai_${crypto.randomBytes(8).toString('hex')}`;
-          const aiMsgRef = convRef.collection('messages').doc(aiMsgId);
-          const preview = txResult.text.replace(/\s+/g, ' ').slice(0, 160);
+          const writeAiChatMessage = async (text: string): Promise<string> => {
+            const msgId = `ai_${crypto.randomBytes(8).toString('hex')}`;
+            const msgDocRef = convRef.collection('messages').doc(msgId);
+            const preview = text.replace(/\s+/g, ' ').slice(0, 160);
+            const batch = db.batch();
+            batch.set(msgDocRef, {
+              id: msgId,
+              playerId,
+              sender: 'admin',
+              text,
+              messageType: 'text',
+              attachmentId: '',
+              attachmentUrl: '',
+              attachmentName: '',
+              attachmentMime: '',
+              attachmentSize: 0,
+              platformContext: AI_AGENT_CONTEXT,
+              isPinned: false,
+              pinnedAt: null,
+              pinnedBy: null,
+              isEdited: false,
+              editedAt: null,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+            batch.update(convRef, {
+              lastMessagePreview: preview,
+              lastMessageAt: FieldValue.serverTimestamp(),
+              lastMessageSender: 'admin',
+              unreadByPlayer: FieldValue.increment(1),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            await batch.commit();
+            void dispatchPlayerPushForServerMessage(playerId, msgId, requestOrigin).catch(
+              () => {},
+            );
+            return msgId;
+          };
 
-          const batch = db.batch();
-          batch.set(aiMsgRef, {
-            id: aiMsgId,
-            playerId,
-            sender: 'admin',
-            text: txResult.text,
-            messageType: 'text',
-            attachmentId: '',
-            attachmentUrl: '',
-            attachmentName: '',
-            attachmentMime: '',
-            attachmentSize: 0,
-            platformContext: AI_AGENT_CONTEXT,
-            isPinned: false,
-            pinnedAt: null,
-            pinnedBy: null,
-            isEdited: false,
-            editedAt: null,
-            createdAt: FieldValue.serverTimestamp(),
-          });
-          batch.update(convRef, {
-            lastMessagePreview: preview,
-            lastMessageAt: FieldValue.serverTimestamp(),
-            lastMessageSender: 'admin',
-            unreadByPlayer: FieldValue.increment(1),
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-          await batch.commit();
+          if (txResult.isFreshAccountDelivery && txResult.holdingText) {
+            // 1. Immediately send the friendly holding message
+            await writeAiChatMessage(txResult.holdingText);
+            // 2. Wait 4 to 7.5 seconds naturally before sending the account details
+            const delayMs =
+              FREEPLAY_MIN_DELIVERY_DELAY_MS +
+              Math.floor(
+                Math.random() * (FREEPLAY_MAX_DELIVERY_DELAY_MS - FREEPLAY_MIN_DELIVERY_DELAY_MS + 1),
+              );
+            await sleepMs(delayMs);
+            // 3. Deliver the exact claimed account message verbatim & mark delivered
+            const aiMsgId = await writeAiChatMessage(txResult.text);
+            await claimRef
+              .set({ delivered: true, deliveredAt: FieldValue.serverTimestamp() }, { merge: true })
+              .catch(() => {});
 
-          void dispatchPlayerPushForServerMessage(playerId, aiMsgId, requestOrigin).catch(
-            () => {},
-          );
+            return {
+              status: 200,
+              result: {
+                ok: true,
+                replied: true,
+                messageId: aiMsgId,
+                replyMode: 'freeplay',
+                freeplayGameId: txResult.gameId,
+                matchedRuleTitle: txResult.matchedTitle,
+                latencyMs: Date.now() - startedAt,
+              },
+            };
+          }
 
+          const aiMsgId = await writeAiChatMessage(txResult.text);
           return {
             status: 200,
             result: {
@@ -2494,7 +2747,7 @@ export async function handleSaveAiTrainingConfig(
     const nowIso = new Date().toISOString();
     const configRef = auth.db.collection(CONFIG_DOC_PATH[0]).doc(CONFIG_DOC_PATH[1]);
 
-    // Preserve concurrent player freeplay account claims made while Admin had the form open
+    // Permanently enforce that once a free play account has been sent, it can NEVER become available again
     const mergedFreeplayGames = await auth.db.runTransaction<AiFreeplayGame[]>(async (tx) => {
       const existingSnap = await tx.get(configRef);
       const existingGames = existingSnap.exists
@@ -2507,32 +2760,56 @@ export async function handleSaveAiTrainingConfig(
         }
       }
 
-      const incomingPayload =
-        rawConfig && typeof rawConfig === 'object'
-          ? (rawConfig as Record<string, unknown>)
-          : {};
-      const resetIds = new Set<string>(
-        Array.isArray(incomingPayload.resetFreeplayAccountKeys)
-          ? incomingPayload.resetFreeplayAccountKeys
-              .filter((x): x is string => typeof x === 'string')
-              .slice(0, 500)
-          : [],
-      );
+      // Check all incoming non-used account messages against permanent hash registry
+      const hashToCheck = new Set<string>();
+      for (const g of clean.freeplayGames) {
+        for (const a of g.accounts) {
+          if (a.message?.trim()) {
+            hashToCheck.add(hashFreeplayAccountMessage(a.message));
+          }
+        }
+      }
+      const hashArray = [...hashToCheck];
+      const lockedByHash = new Map<string, { claimedByPlayerId: string; claimedAt: string }>();
+      const CHUNK = 100;
+      for (let i = 0; i < hashArray.length; i += CHUNK) {
+        const refs = hashArray
+          .slice(i, i + CHUNK)
+          .map((h) => auth.db.collection(FREEPLAY_USED_HASHES_COLLECTION).doc(h));
+        if (refs.length === 0) continue;
+        const snaps = await tx.getAll(...refs);
+        for (const snap of snaps) {
+          if (!snap.exists) continue;
+          const d = snap.data() || {};
+          const atMs = messageTimestampToMs(d.claimedAt);
+          lockedByHash.set(snap.id, {
+            claimedByPlayerId: String(d.claimedByPlayerId || 'previously_sent'),
+            claimedAt: atMs ? new Date(atMs).toISOString() : nowIso,
+          });
+        }
+      }
 
       const finalGames = clean.freeplayGames.map((g) => ({
         ...g,
         accounts: g.accounts.map((a) => {
           const key = `${g.id}::${a.id}`;
-          if (resetIds.has(key)) {
-            return { ...a, used: false, claimedByPlayerId: '', claimedAt: '' };
-          }
           const prev = existingAccMap.get(key);
-          if (prev && prev.used && !a.used) {
+          if (prev && prev.used) {
             return {
-              ...a,
+              ...prev,
               used: true,
               claimedByPlayerId: prev.claimedByPlayerId,
               claimedAt: prev.claimedAt,
+            };
+          }
+          const accHash = a.message?.trim() ? hashFreeplayAccountMessage(a.message) : '';
+          const locked = accHash ? lockedByHash.get(accHash) : undefined;
+          if (locked) {
+            return {
+              ...a,
+              used: true,
+              claimedByPlayerId: locked.claimedByPlayerId,
+              claimedAt: locked.claimedAt,
             };
           }
           return a;

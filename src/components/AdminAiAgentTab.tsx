@@ -37,6 +37,7 @@ import {
   AdminFreeplaySection,
   DEFAULT_FREEPLAY_INTRO_MESSAGE,
 } from './AdminFreeplaySection';
+import { renderFormattedText } from './MessageBubble';
 
 const DEFAULT_SCREENSHOT_REMINDER =
   'After sending your payment, please make sure to send the payment screenshot here so our team can verify and load your account right away.';
@@ -1273,7 +1274,7 @@ export function AdminAiAgentTab() {
                       />
                     )}
                     <p className="text-xs text-[#F4F2FA] whitespace-pre-wrap leading-relaxed break-words">
-                      {testResult.reply}
+                      {renderFormattedText(testResult.reply || '', true)}
                     </p>
                   </>
                 ) : (

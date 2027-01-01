@@ -32,6 +32,7 @@ interface MessageBubbleProps {
 }
 
 const URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"']+)/gi;
+const BOLD_SPLIT_REGEX = /(\*\*[^\n]+?\*\*)/g;
 
 export function extractSafeUrls(text: string): string[] {
   const matches = text.match(URL_SPLIT_REGEX) || [];
@@ -49,7 +50,7 @@ export function extractSafeUrls(text: string): string[] {
   return Array.from(new Set(valid));
 }
 
-function renderFormattedText(text: string) {
+function renderLinks(text: string, keyPrefix: string) {
   const parts = text.split(URL_SPLIT_REGEX);
   return parts.map((part, i) => {
     if (/^https?:\/\/[^\s<>"']+$/i.test(part)) {
@@ -58,7 +59,7 @@ function renderFormattedText(text: string) {
         if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
           return (
             <a
-              key={i}
+              key={`${keyPrefix}-${i}`}
               href={parsed.toString()}
               target="_blank"
               rel="noopener noreferrer"
@@ -69,10 +70,30 @@ function renderFormattedText(text: string) {
           );
         }
       } catch {
-        return <Fragment key={i}>{part}</Fragment>;
+        return <Fragment key={`${keyPrefix}-${i}`}>{part}</Fragment>;
       }
     }
-    return <Fragment key={i}>{part}</Fragment>;
+    return <Fragment key={`${keyPrefix}-${i}`}>{part}</Fragment>;
+  });
+}
+
+export function renderFormattedText(text: string, allowBold = false) {
+  if (!allowBold) {
+    return renderLinks(text, 'plain');
+  }
+  const segments = text.split(BOLD_SPLIT_REGEX);
+  return segments.map((segment, i) => {
+    if (segment.length > 4 && segment.startsWith('**') && segment.endsWith('**')) {
+      const inner = segment.slice(2, -2);
+      if (inner.trim().length > 0) {
+        return (
+          <strong key={`b-${i}`} className="font-bold">
+            {renderLinks(inner, `b-${i}`)}
+          </strong>
+        );
+      }
+    }
+    return <Fragment key={`t-${i}`}>{renderLinks(segment, `t-${i}`)}</Fragment>;
   });
 }
 
@@ -324,7 +345,7 @@ export function MessageBubble({
         ) : (
           message.text && (
             <p className="whitespace-pre-wrap break-words">
-              {renderFormattedText(message.text)}
+              {renderFormattedText(message.text, message.sender === 'admin')}
             </p>
           )
         )}
