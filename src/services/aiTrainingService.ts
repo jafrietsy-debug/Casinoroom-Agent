@@ -29,6 +29,26 @@ export interface AiTrainingRule {
   mode: AiRuleMode;
 }
 
+export interface AiFreeplayAccount {
+  id: string;
+  username: string;
+  password: string;
+  note: string;
+  used: boolean;
+  claimedByPlayerId: string;
+  claimedAt: string;
+}
+
+export interface AiFreeplayGame {
+  id: string;
+  name: string;
+  keywords: string;
+  enabled: boolean;
+  gameLink: string;
+  welcomeMessage: string;
+  accounts: AiFreeplayAccount[];
+}
+
 export interface AiTrainingConfig {
   enabled: boolean;
   replyScope: AiReplyScope;
@@ -42,6 +62,9 @@ export interface AiTrainingConfig {
   handoffMessage: string;
   rules: AiTrainingRule[];
   paymentMethods: AiPaymentMethod[];
+  freeplayEnabled: boolean;
+  freeplayIntroMessage: string;
+  freeplayGames: AiFreeplayGame[];
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -49,7 +72,7 @@ export interface AiTrainingConfig {
 export interface AiTrainingTestResult {
   ok: boolean;
   reply?: string;
-  mode?: 'instant' | 'ai' | 'payment_method';
+  mode?: 'instant' | 'ai' | 'payment_method' | 'freeplay';
   matchedRuleTitle?: string | null;
   paymentMethodId?: AiPaymentMethodId | null;
   attachmentId?: string;
@@ -94,6 +117,7 @@ export async function fetchAiTrainingConfig(): Promise<{
 
 export async function saveAiTrainingConfig(
   config: AiTrainingConfig,
+  resetFreeplayAccountKeys: string[] = [],
 ): Promise<AiTrainingConfig> {
   const authHeader = await getAdminAuthHeader();
   const res = await fetch('/api/chat/ai-training', {
@@ -102,7 +126,12 @@ export async function saveAiTrainingConfig(
       'Content-Type': 'application/json',
       Authorization: authHeader,
     },
-    body: JSON.stringify({ config }),
+    body: JSON.stringify({
+      config: {
+        ...config,
+        resetFreeplayAccountKeys,
+      },
+    }),
   });
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;

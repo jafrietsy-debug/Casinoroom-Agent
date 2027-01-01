@@ -3,6 +3,7 @@ import {
   Bot,
   CheckCircle2,
   CreditCard,
+  Gift,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -32,6 +33,10 @@ import {
   resolveAttachmentDataUrl,
   uploadChatAttachment,
 } from '../services/attachmentService';
+import {
+  AdminFreeplaySection,
+  DEFAULT_FREEPLAY_INTRO_MESSAGE,
+} from './AdminFreeplaySection';
 
 const DEFAULT_SCREENSHOT_REMINDER =
   'After sending your payment, please make sure to send the payment screenshot here so our team can verify and load your account right away.';
@@ -142,6 +147,9 @@ const DEFAULT_CONFIG: AiTrainingConfig = {
     'A live human Admin support agent will take over from here and reply to you shortly.',
   rules: [],
   paymentMethods: DEFAULT_PAYMENT_METHODS.map((m) => ({ ...m })),
+  freeplayEnabled: true,
+  freeplayIntroMessage: DEFAULT_FREEPLAY_INTRO_MESSAGE,
+  freeplayGames: [],
 };
 
 const STARTER_RULES: Array<Omit<AiTrainingRule, 'id'>> = [
@@ -199,6 +207,7 @@ export function AdminAiAgentTab() {
   const [paymentUploadError, setPaymentUploadError] = useState<string | null>(null);
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [testPreviewUrl, setTestPreviewUrl] = useState<string | null>(null);
+  const [resetFreeplayKeys, setResetFreeplayKeys] = useState<string[]>([]);
 
   // Live training simulator state
   const [testInput, setTestInput] = useState('');
@@ -233,7 +242,14 @@ export function AdminAiAgentTab() {
       setConfig({
         ...res.config,
         paymentMethods: normalizePaymentMethods(res.config.paymentMethods),
+        freeplayEnabled: res.config.freeplayEnabled !== false,
+        freeplayIntroMessage:
+          res.config.freeplayIntroMessage || DEFAULT_FREEPLAY_INTRO_MESSAGE,
+        freeplayGames: Array.isArray(res.config.freeplayGames)
+          ? res.config.freeplayGames
+          : [],
       });
+      setResetFreeplayKeys([]);
       setGeminiConfigured(res.geminiConfigured);
       setDirty(false);
     } catch (err) {
@@ -386,13 +402,22 @@ export function AdminAiAgentTab() {
     setSaveNotice(null);
     setSaveError(null);
     try {
-      const saved = await saveAiTrainingConfig(config);
+      const saved = await saveAiTrainingConfig(config, resetFreeplayKeys);
       setConfig({
         ...saved,
         paymentMethods: normalizePaymentMethods(saved.paymentMethods),
+        freeplayEnabled: saved.freeplayEnabled !== false,
+        freeplayIntroMessage:
+          saved.freeplayIntroMessage || DEFAULT_FREEPLAY_INTRO_MESSAGE,
+        freeplayGames: Array.isArray(saved.freeplayGames)
+          ? saved.freeplayGames
+          : [],
       });
+      setResetFreeplayKeys([]);
       setDirty(false);
-      setSaveNotice('AI Agent training & payment methods saved and active immediately.');
+      setSaveNotice(
+        'AI Agent training, payment methods & free play accounts saved and active immediately.',
+      );
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save AI training.');
     } finally {
@@ -944,6 +969,21 @@ export function AdminAiAgentTab() {
             );
           })()}
 
+          {/* Free Play Accounts Auto-Send */}
+          <AdminFreeplaySection
+            enabled={config.freeplayEnabled}
+            introMessage={config.freeplayIntroMessage}
+            games={config.freeplayGames}
+            onChange={(patch) => updateConfig(patch)}
+            onMarkAccountReset={(gameId, accountId) => {
+              const key = `${gameId}::${accountId}`;
+              setResetFreeplayKeys((prev) =>
+                prev.includes(key) ? prev : [...prev, key],
+              );
+            }}
+            onPreview={(msg) => void handleRunTest(msg)}
+          />
+
           {/* General Instructions */}
           <div className="milon-glass rounded-2xl p-5 space-y-4">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1195,6 +1235,11 @@ export function AdminAiAgentTab() {
                           <>
                             <CreditCard className="w-3 h-3" />
                             Payment Method
+                          </>
+                        ) : testResult.mode === 'freeplay' ? (
+                          <>
+                            <Gift className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-300">Free Play</span>
                           </>
                         ) : testResult.mode === 'instant' ? (
                           <>
